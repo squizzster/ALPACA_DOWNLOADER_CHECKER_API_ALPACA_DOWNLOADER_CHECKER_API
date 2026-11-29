@@ -109,12 +109,22 @@ RSS was 5,320.2 MiB. These measurements apply to that catalogue and host.</p>
 <h2>Verified behavior</h2>
 <p>The independent <a href="../cik_look_up_system/README.md#dated-ticker-observations-in-sqlite">CIK observation store</a>
 consumes completed dated lookup decisions into ticker/date-indexed SQLite rows and separate source-lineage
-links. Import acknowledgements commit with the new projection. Repeating an import reads its acknowledgement
+links. Every new import is bound to an explicit completed metadata export; new range handoffs carry and validate
+that selector, while unplanned dated reports resolve all matching ticker/date ranges from the selected export
+without collapsing competing public IDs. The database retains export generation and exposes export-qualified
+public-ID links with each lookup. Import acknowledgements commit with the new projection. Repeating an import reads its acknowledgement
 without reopening reports, HTTP caches or provider interpretation. Different same-date observations remain
-explicit; these rows do not change security ownership or establish applicability to a newer lineage export.
+explicit as distinct versions with exactly one current result. An identical later response advances only the
+existing row's last-checked time; a previously seen result can become current again without a duplicate row.
+CIK, composite and share-class FIGI, security type, exchange, active status and dated name have nullable indexed
+columns while the normalized result remains retained. Completed individual reports and explicitly interrupted
+range runs can contribute their completed dated decisions; undated experiments are rejected. These rows do not
+change security ownership or establish applicability to a newer lineage export.
 The <a href="../cik_look_up_system/test_observation_store.py">observation-store regressions</a> cover batch
 splitting, duplicate labels across identities, no-CIK and absent results, conflicting observations, retained
-pagination provenance, forbidden upstream work and transaction interruption. The
+pagination provenance, result versioning, unchanged-result last checks, reactivation without duplication,
+metadata-export binding, mismatched-generation rejection, multi-owner direct-report mapping, legacy-plan
+selection, version-1 migration, forbidden upstream work and transaction interruption. The
 <a href="../cik_look_up_system/test_meta_batch.py">metadata-runner regressions</a> cover protocol 4 admission
 and rejection of unknown protocols. This separate consumer does not close any engine finding.</p>
 <p><a href="../tests/test_alpaca_retained_scope_adapters.py">Retained scope adapter regressions</a> preserve

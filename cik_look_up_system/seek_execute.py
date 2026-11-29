@@ -8,7 +8,7 @@ from urllib.parse import parse_qsl, urlencode
 
 from batch_execute import Pages, State, emit
 from lookup import ROOT, Client, atomic_json, batch_request_for
-from meta_plan import canonical
+from meta_plan import canonical, export_binding
 
 
 def dated_cursor(request, session):
@@ -186,6 +186,7 @@ def execute(
 ):
     root = Path(root)
     plan, plan_id = handoff["plan"], handoff["plan_id"]
+    metadata_export = export_binding(handoff["selector"]["manifest"])
     output = Path(output) if output is not None else root / "runs" / ("seek_" + plan_id)
     state = State(output, plan_id)
     if state.saved_summary and state.saved_summary["complete"]:
@@ -284,8 +285,9 @@ def execute(
             }
             summary = {
                 "schema": "cik.seek_execution",
-                "version": 1,
+                "version": 2,
                 "plan_id": plan_id,
+                "metadata_export": metadata_export,
                 "total_ranges": len(plan["ranges"]),
                 "completed_ranges": len(state.done),
                 "pending_ranges": len(plan["ranges"]) - len(state.done),
@@ -306,8 +308,9 @@ def execute(
                 output / "results.json",
                 {
                     "schema": "cik.range_observations",
-                    "version": 1,
+                    "version": 2,
                     "plan_id": plan_id,
+                    "metadata_export": metadata_export,
                     "results": [
                         {"range": row, "observation": observed[row["range_id"]]}
                         for row in plan["ranges"]

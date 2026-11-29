@@ -1,5 +1,6 @@
 """Relational projection, ambiguity, atomic recovery and forbidden upstream work."""
 
+import gzip
 import json
 import sqlite3
 import tempfile
@@ -9,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from lookup import ROOT, atomic_json, batch_request_for, cache_name
+from meta_plan import export_binding
 from observation_store import ObservationStore
 
 
@@ -51,13 +53,44 @@ class ObservationStoreTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.database = self.root / "observations.sqlite3"
+        self.export = self.root / "meta_export"
+        self.export.mkdir()
+        self.manifest = self.export / "manifest.json"
+        self.manifest_body = {
+            "schema": "alpaca.security_metadata",
+            "version": 4,
+            "records_file": "securities.jsonl.gz",
+            "extensions": ["asset_snapshots"],
+            "catalogue_generation": "test-generation",
+            "selection": {"kind": "all_online"},
+            "identity_count": 4,
+        }
+        atomic_json(self.manifest, self.manifest_body)
+        securities = [
+            {
+                "public_id": identity,
+                "ticker_ranges": [
+                    {
+                        "ticker": ticker,
+                        "first_session": "2016-01-04",
+                        "last_session": "2026-11-27",
+                    }
+                ],
+            }
+            for ticker, identity in (("ABC", "identity"), ("ABC", "other"), ("XYZ", "conflict"))
+        ]
+        with gzip.open(self.export / "securities.jsonl.gz", "wt", encoding="utf-8") as stream:
+            for security in securities:
+                stream.write(json.dumps(security) + "\n")
+        self.binding = export_binding(self.manifest_body)
 
     def completed(self, rows, name="run", **overrides):
         directory = self.root / name
         summary = {
             "schema": "cik.seek_execution",
-            "version": 1,
+            "version": 2,
             "plan_id": name,
+            "metadata_export": self.binding,
             "complete": True,
             "failure": None,
             "completed_ranges": len(rows),
@@ -68,7 +101,13 @@ class ObservationStoreTests(unittest.TestCase):
         atomic_json(directory / "summary.json", summary)
         atomic_json(
             directory / "results.json",
-            {"schema": "cik.range_observations", "version": 1, "plan_id": name, "results": rows},
+            {
+                "schema": "cik.range_observations",
+                "version": 2,
+                "plan_id": name,
+                "metadata_export": self.binding,
+                "results": rows,
+            },
         )
         return directory
 
@@ -80,7 +119,7 @@ class ObservationStoreTests(unittest.TestCase):
         reads = []
 
         def read(path, *args, **kwargs):
-            self.assertIn(path, (directory / "summary.json", directory / "results.json"))
+            self.assertIn(path, (self.manifest, directory / "summary.json", directory / "results.json"))
             reads.append(path)
             return original_read(path, *args, **kwargs)
 
@@ -91,20 +130,111 @@ class ObservationStoreTests(unittest.TestCase):
             patch("batch_execute.interpret_page", side_effect=AssertionError("reinterpretation forbidden")),
             patch("meta_plan.windows_from_export", side_effect=AssertionError("metadata replay forbidden")),
         ):
-            imported = store.import_run(directory)
+            imported = store.import_run(directory, self.manifest)
             self.assertEqual(imported["range_links"], 401)
             self.assertEqual(imported["distinct_observations"], 400)
             self.assertEqual(store.stats()["ticker_dates"], 400)
-            self.assertEqual(store.lookup("T0000")[0]["cik"], "0000000123")
-            self.assertEqual(len(reads), 2)
+            observed = store.lookup("T0000")[0]
+            self.assertEqual(observed["cik"], "0000000123")
+            self.assertEqual(observed["public_ids"], ["id0", "other"])
+            self.assertEqual(
+                {link["catalogue_generation"] for link in observed["lineage_links"]},
+                {"test-generation"},
+            )
+            self.assertEqual(store.stats()["metadata_exports"], 1)
+            self.assertEqual(store.stats()["unbound_imports"], 0)
+            self.assertEqual(len(reads), 3)
         with (
             ObservationStore(self.database) as store,
             patch.object(Path, "read_text", side_effect=AssertionError("completed input reopened")),
             patch("observation_store.digest", side_effect=AssertionError("completed projection replayed")),
         ):
-            repeated = store.import_run(directory)
+            repeated = store.import_run(directory, self.manifest)
             self.assertTrue(repeated["import_reused"])
             self.assertEqual(store.stats()["lineage_links"], 401)
+
+    def test_range_run_rejects_a_different_metadata_export(self):
+        directory = self.completed([result()])
+        different = {**self.manifest_body, "catalogue_generation": "different"}
+        atomic_json(self.manifest, different)
+        with ObservationStore(self.database) as store:
+            with self.assertRaisesRegex(ValueError, "selected metadata export"):
+                store.import_run(directory, self.manifest)
+            self.assertEqual(store.stats()["imports"], 0)
+
+    def test_dated_report_rejects_a_different_catalogue_generation(self):
+        report = self.root / "wrong-generation.json"
+        atomic_json(
+            report,
+            {
+                "schema_version": 1,
+                "catalogue_generation": "wrong-generation",
+                "started_at": "2026-11-29T00:00:00Z",
+                "finished_at": "2026-11-29T00:00:01Z",
+                "requested": 0,
+                "completed": 0,
+                "results": [],
+            },
+        )
+        with ObservationStore(self.database) as store:
+            with self.assertRaisesRegex(ValueError, "selected metadata export"):
+                store.import_run(report, self.manifest)
+            self.assertEqual(store.stats()["imports"], 0)
+
+    def test_legacy_range_run_uses_its_completed_plan_export_binding(self):
+        directory = self.completed([result()])
+        for name in ("summary.json", "results.json"):
+            path = directory / name
+            body = json.loads(path.read_text())
+            body["version"] = 1
+            body.pop("metadata_export")
+            atomic_json(path, body)
+        plan = self.root / "plan.json"
+        atomic_json(
+            plan,
+            {
+                "schema": "cik.super_plan_handoff",
+                "version": 1,
+                "selector": {"manifest": self.manifest_body},
+                "plan_id": "run",
+                "plan": {},
+            },
+        )
+        with ObservationStore(self.database) as store:
+            with self.assertRaisesRegex(ValueError, "plan-handoff"):
+                store.import_run(directory, self.manifest)
+            imported = store.import_run(directory, self.manifest, plan_handoff=plan)
+            self.assertEqual(imported["metadata_export"], self.binding)
+            self.assertEqual(store.lookup("ABC")[0]["public_ids"], ["identity"])
+
+    def test_direct_report_resolves_every_matching_public_id_from_export(self):
+        report = {
+            "schema_version": 1,
+            "started_at": "2026-11-29T00:00:00Z",
+            "finished_at": "2026-11-29T00:00:01Z",
+            "requested": 1,
+            "completed": 1,
+            "results": [
+                {
+                    "ticker": "ABC",
+                    "date": "2026-11-27",
+                    "request": "GET /v3/reference/tickers/ABC?date=2026-11-27",
+                    "http_status": 200,
+                    "completed": True,
+                    "cik": "0000000123",
+                    "received_at_utc": "2026-11-29T00:00:00Z",
+                    "provider_ticker": "ABC",
+                    "provider_matches": result()["observation"]["provider_matches"],
+                }
+            ],
+        }
+        path = self.root / "direct.json"
+        atomic_json(path, report)
+        with ObservationStore(self.database) as store:
+            imported = store.import_run(path, self.manifest)
+            self.assertEqual(imported["range_links"], 2)
+            self.assertEqual(imported["unlinked_items"], 0)
+            self.assertEqual(store.lookup("ABC")[0]["public_ids"], ["identity", "other"])
 
     def test_absence_missing_and_ambiguity_are_completed_and_evidence_is_exact(self):
         rows = [
@@ -117,7 +247,7 @@ class ObservationStoreTests(unittest.TestCase):
         rows[2]["observation"]["requests"].append("GET completed-cursor?date=2026-11-27")
         rows[2]["observation"]["cache_files"].append("cursor.json")
         with ObservationStore(self.database) as store:
-            store.import_run(self.completed(rows))
+            store.import_run(self.completed(rows), self.manifest)
             for row in rows:
                 observed = store.lookup(row["observation"]["ticker"])[0]
                 self.assertEqual({key: observed[key] for key in row["observation"]}, row["observation"])
@@ -130,8 +260,8 @@ class ObservationStoreTests(unittest.TestCase):
         reverted = self.completed([result()], "reverted")
         with ObservationStore(self.database) as store:
             for source in (first, second, third):
-                store.import_run(source)
-            reactivated = store.import_run(reverted)
+                store.import_run(source, self.manifest)
+            reactivated = store.import_run(reverted, self.manifest)
             self.assertEqual(reactivated["reactivated_versions"], 1)
             self.assertEqual(len(store.lookup("ABC")), 3)
             self.assertEqual(
@@ -163,7 +293,7 @@ class ObservationStoreTests(unittest.TestCase):
             },
         ]
         with ObservationStore(self.database) as store:
-            store.import_run(self.completed([consistent, conflicting]))
+            store.import_run(self.completed([consistent, conflicting]), self.manifest)
             observed = store.lookup("ABC")[0]
             self.assertEqual(observed["name"], "Example Security")
             self.assertEqual(observed["composite_figi"], "BBG000EXAMPLE")
@@ -184,8 +314,8 @@ class ObservationStoreTests(unittest.TestCase):
         second["observation"]["request"] += "&different-page=true"
         second["observation"]["requests"] = [second["observation"]["request"]]
         with ObservationStore(self.database) as store:
-            store.import_run(self.completed([first], "first"))
-            store.import_run(self.completed([second], "second"))
+            store.import_run(self.completed([first], "first"), self.manifest)
+            store.import_run(self.completed([second], "second"), self.manifest)
             observations = store.lookup("ABC")
             self.assertEqual(len(observations), 1)
             self.assertEqual(observations[0]["version_int"], 1)
@@ -196,8 +326,8 @@ class ObservationStoreTests(unittest.TestCase):
         first = self.completed([result()], "first")
         second = self.completed([result(identity="new")], "second")
         with ObservationStore(self.database) as store:
-            store.import_run(first)
-            store.import_run(second)
+            store.import_run(first, self.manifest)
+            store.import_run(second, self.manifest)
             self.assertEqual(store.stats()["observations"], 1)
             self.assertEqual(store.stats()["lineage_links"], 2)
 
@@ -230,16 +360,16 @@ class ObservationStoreTests(unittest.TestCase):
         undated = self.root / "undated.json"
         atomic_json(undated, {**report, "kind": "active_batch"})
         with ObservationStore(self.database) as store:
-            imported = store.import_run(report_path)
+            imported = store.import_run(report_path, self.manifest)
             self.assertEqual(imported["source_items"], 1)
             self.assertEqual(store.lookup("ABC")[0]["composite_figi"], "BBG000EXAMPLE")
             with self.assertRaisesRegex(ValueError, "undated"):
-                store.import_run(undated)
+                store.import_run(undated, self.manifest)
 
     def test_interrupted_range_run_imports_its_completed_peer_rows(self):
         directory = self.completed([result()], complete=False, interrupted=True)
         with ObservationStore(self.database) as store:
-            imported = store.import_run(directory)
+            imported = store.import_run(directory, self.manifest)
             self.assertEqual(imported["source_items"], 1)
             self.assertEqual(store.stats()["observations"], 1)
 
@@ -287,7 +417,8 @@ class ObservationStoreTests(unittest.TestCase):
             self.assertIs(migrated["is_current_version"], True)
             self.assertEqual(migrated["composite_figi"], "BBG000EXAMPLE")
             self.assertEqual(migrated["last_checked_at_utc"], observed["retrieved_at"])
-            self.assertEqual(store.db.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(store.db.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(store.stats()["unbound_imports"], 1)
 
     def test_interruption_rolls_back_rows_and_acknowledgement_then_retry_completes(self):
         directory = self.completed([result()])
@@ -297,16 +428,16 @@ class ObservationStoreTests(unittest.TestCase):
 
         with ObservationStore(self.database) as store:
             with self.assertRaises(KeyboardInterrupt):
-                store.import_run(directory, before_commit=interrupt)
+                store.import_run(directory, self.manifest, before_commit=interrupt)
             self.assertEqual(store.stats()["observations"], 0)
             self.assertEqual(store.stats()["imports"], 0)
         with ObservationStore(self.database) as store:
-            self.assertFalse(store.import_run(directory)["import_reused"])
+            self.assertFalse(store.import_run(directory, self.manifest)["import_reused"])
             self.assertEqual(store.stats()["lineage_links"], 1)
 
     def test_incomplete_or_incompatible_source_fails_without_altering_completed_peers(self):
         with ObservationStore(self.database) as store:
-            store.import_run(self.completed([result()], "good"))
+            store.import_run(self.completed([result()], "good"), self.manifest)
             for name, override in (
                 ("incomplete", {"complete": False}),
                 ("failure", {"failure": {"message": "failure"}}),
@@ -317,7 +448,7 @@ class ObservationStoreTests(unittest.TestCase):
                 with self.subTest(name=name):
                     directory = self.completed([result()], name, **override)
                     with self.assertRaises(ValueError):
-                        store.import_run(directory)
+                        store.import_run(directory, self.manifest)
             self.assertEqual(store.stats()["imports"], 1)
             self.assertEqual(store.stats()["observations"], 1)
 

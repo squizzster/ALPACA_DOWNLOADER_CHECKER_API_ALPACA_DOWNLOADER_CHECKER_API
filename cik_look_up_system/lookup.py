@@ -16,7 +16,7 @@ from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-VERSION = 8
+VERSION = 9
 SCHEMA_VERSION = 1
 ROOT = Path(__file__).resolve().parent
 ORIGIN = "https://api.massive.com"

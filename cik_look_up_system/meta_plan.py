@@ -9,6 +9,7 @@ from historical_plan import CALENDAR, GAP, group_windows, range_key, session_win
 from lookup import ROOT, active_candidates, atomic_json, batch_request_for, cache_name
 
 PLAN_VERSION = 1
+EXPORT_BINDING_VERSION = 1
 
 
 def canonical(value):
@@ -17,6 +18,18 @@ def canonical(value):
 
 def digest(value):
     return hashlib.sha256(canonical(value).encode()).hexdigest()
+
+
+def export_binding(manifest):
+    """Project the completed metadata selector carried across CIK boundaries."""
+    return {
+        "schema": "cik.metadata_export_binding",
+        "version": EXPORT_BINDING_VERSION,
+        "export_id": digest(manifest),
+        "catalogue_generation": manifest["catalogue_generation"],
+        "source_selection": manifest["selection"],
+        "exported_identity_count": manifest["identity_count"],
+    }
 
 
 def workspace_path(value):

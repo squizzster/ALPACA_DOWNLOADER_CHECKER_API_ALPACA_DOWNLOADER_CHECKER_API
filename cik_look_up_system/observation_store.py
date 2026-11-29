@@ -1,14 +1,15 @@
 """Import completed CIK decisions into an offline, ticker/date SQLite boundary."""
 
 import argparse
+import gzip
 import json
 import sqlite3
 from collections import Counter
 
 from lookup import ORIGIN, ROOT, VERSION, local_path, utc_now
-from meta_plan import canonical, digest
+from meta_plan import canonical, digest, export_binding, export_selector
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 DEFAULT_DATABASE = ROOT / "state" / "cik_observations.sqlite3"
 
 PROMOTED_FIELDS = (
@@ -163,6 +164,9 @@ class ObservationStore:
                 self._create_schema()
             elif version == 1:
                 self._migrate_v1()
+                self._migrate_v2()
+            elif version == 2:
+                self._migrate_v2()
             elif version != SCHEMA_VERSION:
                 raise ValueError("incompatible CIK observation database")
         except BaseException:
@@ -196,8 +200,12 @@ class ObservationStore:
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             for statement in (
+                "CREATE TABLE metadata_exports(export_id TEXT PRIMARY KEY, "
+                "catalogue_generation TEXT NOT NULL, source_selection_json TEXT NOT NULL, "
+                "identity_count INTEGER NOT NULL, manifest_json TEXT NOT NULL)",
                 "CREATE TABLE imports(source TEXT PRIMARY KEY, plan_id TEXT NOT NULL, "
-                "imported_at TEXT NOT NULL, summary_json TEXT NOT NULL)",
+                "imported_at TEXT NOT NULL, summary_json TEXT NOT NULL, "
+                "export_id TEXT REFERENCES metadata_exports(export_id), meta_export_path TEXT)",
                 self._observation_table(),
                 "CREATE INDEX ticker_date ON observations(ticker,query_date)",
                 "CREATE UNIQUE INDEX current_ticker_date ON observations(ticker,query_date) "
@@ -210,8 +218,10 @@ class ObservationStore:
                 "CREATE TABLE lineage_links(source TEXT NOT NULL REFERENCES imports(source), "
                 "range_id TEXT NOT NULL, public_id TEXT NOT NULL, "
                 "observation_id INTEGER NOT NULL REFERENCES observations(id), "
-                "range_json TEXT NOT NULL, PRIMARY KEY(source,range_id))",
+                "range_json TEXT NOT NULL, PRIMARY KEY(source,range_id,observation_id))",
                 "CREATE INDEX identity_links ON lineage_links(public_id)",
+                "CREATE INDEX observation_links ON lineage_links(observation_id)",
+                "CREATE INDEX import_exports ON imports(export_id)",
                 f"PRAGMA user_version={SCHEMA_VERSION}",
             ):
                 self.db.execute(statement)
@@ -320,12 +330,43 @@ class ObservationStore:
                 "CREATE INDEX share_class_figi_index ON observations(share_class_figi) "
                 "WHERE share_class_figi IS NOT NULL",
                 "CREATE INDEX identity_links ON lineage_links(public_id)",
-                f"PRAGMA user_version={SCHEMA_VERSION}",
+                "PRAGMA user_version=2",
             ):
                 self.db.execute(statement)
 
-    def import_run(self, directory, *, before_commit=None):
-        """Consume accepted dated results; never reopen either HTTP cache."""
+    def _migrate_v2(self):
+        """Retain accepted rows while making their unknown legacy export explicit."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self.db.execute(
+                "CREATE TABLE metadata_exports(export_id TEXT PRIMARY KEY, "
+                "catalogue_generation TEXT NOT NULL, source_selection_json TEXT NOT NULL, "
+                "identity_count INTEGER NOT NULL, manifest_json TEXT NOT NULL)"
+            )
+            self.db.execute(
+                "ALTER TABLE imports ADD COLUMN export_id TEXT REFERENCES metadata_exports(export_id)"
+            )
+            self.db.execute("ALTER TABLE imports ADD COLUMN meta_export_path TEXT")
+            self.db.execute("DROP INDEX identity_links")
+            self.db.execute("ALTER TABLE lineage_links RENAME TO lineage_links_v2")
+            self.db.execute(
+                "CREATE TABLE lineage_links(source TEXT NOT NULL REFERENCES imports(source), "
+                "range_id TEXT NOT NULL, public_id TEXT NOT NULL, "
+                "observation_id INTEGER NOT NULL REFERENCES observations(id), "
+                "range_json TEXT NOT NULL, PRIMARY KEY(source,range_id,observation_id))"
+            )
+            self.db.execute(
+                "INSERT INTO lineage_links SELECT source,range_id,public_id,observation_id,range_json "
+                "FROM lineage_links_v2"
+            )
+            self.db.execute("DROP TABLE lineage_links_v2")
+            self.db.execute("CREATE INDEX identity_links ON lineage_links(public_id)")
+            self.db.execute("CREATE INDEX observation_links ON lineage_links(observation_id)")
+            self.db.execute("CREATE INDEX import_exports ON imports(export_id)")
+            self.db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+
+    def import_run(self, directory, meta_export, *, plan_handoff=None, before_commit=None):
+        """Consume accepted dated results under one explicit metadata export."""
         source_path = local_path(directory)
         source = str(source_path)
         with self.db:
@@ -333,24 +374,61 @@ class ObservationStore:
             accepted = self.db.execute("SELECT summary_json FROM imports WHERE source=?", (source,)).fetchone()
             if accepted is not None:
                 return {**json.loads(accepted[0]), "import_reused": True}
-            plan_id, source_summary, items = self._load_source(source_path)
+            manifest_path, manifest = export_selector(meta_export)
+            metadata_export = export_binding(manifest)
+            plan_id, source_summary, items = self._load_source(
+                source_path,
+                metadata_export,
+                plan_handoff=plan_handoff,
+            )
+            if any(not item["ranges"] for item in items):
+                self._attach_export_ranges(items, manifest_path, manifest, metadata_export)
             counts = Counter(item["observation"]["disposition"] for item in items)
             imported = {
                 "schema": "cik.observation_import",
                 "version": SCHEMA_VERSION,
                 "source": source,
                 "plan_id": plan_id,
+                "metadata_export": metadata_export,
+                "meta_export_path": str(manifest_path),
                 "source_items": len(items),
-                "range_links": sum(item["range"] is not None for item in items),
+                "range_links": sum(len(item["ranges"]) for item in items),
+                "unlinked_items": sum(not item["ranges"] for item in items),
                 "counts": dict(counts),
                 "imported_at": utc_now(),
             }
+            manifest_json = canonical(manifest)
+            existing_export = self.db.execute(
+                "SELECT manifest_json FROM metadata_exports WHERE export_id=?",
+                (metadata_export["export_id"],),
+            ).fetchone()
+            if existing_export is not None and existing_export[0] != manifest_json:
+                raise ValueError("metadata export identity has conflicting manifest content")
             self.db.execute(
-                "INSERT INTO imports VALUES(?,?,?,?)",
-                (source, plan_id, imported["imported_at"], canonical({"pending": True})),
+                "INSERT OR IGNORE INTO metadata_exports VALUES(?,?,?,?,?)",
+                (
+                    metadata_export["export_id"],
+                    metadata_export["catalogue_generation"],
+                    canonical(metadata_export["source_selection"]),
+                    metadata_export["exported_identity_count"],
+                    manifest_json,
+                ),
+            )
+            self.db.execute(
+                "INSERT INTO imports(source,plan_id,imported_at,summary_json,export_id,meta_export_path) "
+                "VALUES(?,?,?,?,?,?)",
+                (
+                    source,
+                    plan_id,
+                    imported["imported_at"],
+                    canonical({"pending": True}),
+                    metadata_export["export_id"],
+                    str(manifest_path),
+                ),
             )
             identifiers = set()
             outcomes = Counter()
+            linked = 0
             ordered = sorted(
                 enumerate(items),
                 key=lambda pair: (
@@ -364,10 +442,9 @@ class ObservationStore:
                 identifier, outcome = self._store_observation(item["observation"])
                 identifiers.add(identifier)
                 outcomes[outcome] += 1
-                selected = item["range"]
-                if selected is not None:
+                for selected in item["ranges"]:
                     self.db.execute(
-                        "INSERT INTO lineage_links VALUES(?,?,?,?,?)",
+                        "INSERT OR IGNORE INTO lineage_links VALUES(?,?,?,?,?)",
                         (
                             source,
                             selected["range_id"],
@@ -376,8 +453,10 @@ class ObservationStore:
                             canonical(selected),
                         ),
                     )
+                    linked += self.db.execute("SELECT changes()").fetchone()[0]
             imported.update(
                 distinct_observations=len(identifiers),
+                distinct_range_links=linked,
                 new_versions=outcomes["new"],
                 reactivated_versions=outcomes["reactivated"],
                 unchanged_checks=outcomes["unchanged"],
@@ -388,12 +467,24 @@ class ObservationStore:
                 before_commit()
         return {**imported, "import_reused": False}
 
-    def _load_source(self, path):
+    @staticmethod
+    def _plan_export_binding(path, plan_id):
+        handoff = json.loads(local_path(path).read_text())
+        if (
+            handoff.get("schema") not in {"cik.plan_handoff", "cik.super_plan_handoff"}
+            or handoff.get("version") != 1
+            or handoff.get("plan_id") != plan_id
+            or not isinstance(handoff.get("selector", {}).get("manifest"), dict)
+        ):
+            raise ValueError("legacy run requires its applicable completed plan handoff")
+        return export_binding(handoff["selector"]["manifest"])
+
+    def _load_source(self, path, metadata_export, *, plan_handoff=None):
         if path.is_dir():
             summary = json.loads((path / "summary.json").read_text())
             if (
                 summary.get("schema") not in {"cik.seek_execution", "cik.batch_execution"}
-                or summary.get("version") != 1
+                or summary.get("version") not in {1, 2}
                 or not (summary.get("complete") is True or summary.get("interrupted") is True)
                 or summary.get("failure") is not None
                 or summary.get("files", {}).get("results") != "results.json"
@@ -402,10 +493,21 @@ class ObservationStore:
             result = json.loads((path / "results.json").read_text())
             if (
                 result.get("schema") != "cik.range_observations"
-                or result.get("version") != 1
+                or result.get("version") != summary["version"]
                 or result.get("plan_id") != summary["plan_id"]
             ):
                 raise ValueError("incompatible dated range-result handoff")
+            if summary["version"] == 2:
+                if (
+                    summary.get("metadata_export") != metadata_export
+                    or result.get("metadata_export") != metadata_export
+                ):
+                    raise ValueError("dated range results do not apply to the selected metadata export")
+            else:
+                if plan_handoff is None:
+                    raise ValueError("legacy range run requires --plan-handoff")
+                if self._plan_export_binding(plan_handoff, summary["plan_id"]) != metadata_export:
+                    raise ValueError("legacy plan does not apply to the selected metadata export")
             items = []
             counts = Counter()
             for row in result["results"]:
@@ -413,7 +515,7 @@ class ObservationStore:
                 counts[observed["disposition"]] += 1
                 items.append(
                     {
-                        "range": selected,
+                        "ranges": [selected],
                         "observation": observed,
                     }
                 )
@@ -424,6 +526,11 @@ class ObservationStore:
         report = json.loads(path.read_text())
         if report.get("schema_version") != 1 or not isinstance(report.get("results"), list):
             raise ValueError("file is not a supported dated lookup report")
+        if (
+            report.get("catalogue_generation") is not None
+            and report["catalogue_generation"] != metadata_export["catalogue_generation"]
+        ):
+            raise ValueError("dated lookup report does not apply to the selected metadata export")
         items = []
         if report.get("kind") == "historical_batch_trial":
             if (
@@ -437,7 +544,7 @@ class ObservationStore:
                 observed = normalize_batch_result(row, report["query_date"], report)
                 items.append(
                     {
-                        "range": None,
+                        "ranges": [],
                         "observation": observed,
                     }
                 )
@@ -452,13 +559,65 @@ class ObservationStore:
                 continue
             items.append(
                 {
-                    "range": None,
+                    "ranges": [],
                     "observation": observed,
                 }
             )
         if len(items) != report["completed"]:
             raise ValueError("individual report completion count does not match its retained results")
         return "individual-report:" + path.name, {k: v for k, v in report.items() if k != "results"}, items
+
+    @staticmethod
+    def _attach_export_ranges(items, manifest_path, manifest, metadata_export):
+        """Resolve only reports whose producer did not already carry lineage ranges."""
+        needed = {}
+        for item in items:
+            if item["ranges"]:
+                continue
+            observed = item["observation"]
+            needed.setdefault(observed["ticker"], set()).add(observed["query_date"])
+        if not needed:
+            return
+        selected = {key: [] for ticker, dates in needed.items() for key in ((ticker, day) for day in dates)}
+        records_path = manifest_path.parent / manifest["records_file"]
+        with gzip.open(records_path, "rt", encoding="utf-8") as stream:
+            for line in stream:
+                security = json.loads(line)
+                public_id = security["public_id"]
+                for ticker_range in security["ticker_ranges"]:
+                    ticker = ticker_range["ticker"]
+                    if ticker not in needed:
+                        continue
+                    first = ticker_range["first_session"]
+                    last = ticker_range["last_session"]
+                    matched = [day for day in needed[ticker] if first <= day <= last]
+                    if not matched:
+                        continue
+                    linked_range = {
+                        **ticker_range,
+                        "public_id": public_id,
+                        "range_id": digest(
+                            (
+                                "metadata-export-range",
+                                metadata_export["export_id"],
+                                public_id,
+                                ticker,
+                                first,
+                                last,
+                            )
+                        ),
+                        "link_basis": "metadata_export_ticker_date",
+                    }
+                    for day in matched:
+                        selected[(ticker, day)].append(linked_range)
+        for item in items:
+            if item["ranges"]:
+                continue
+            observed = item["observation"]
+            item["ranges"] = sorted(
+                selected[(observed["ticker"], observed["query_date"])],
+                key=lambda row: (row["public_id"], row["range_id"]),
+            )
 
     def _store_observation(self, observed):
         projected = projected_observation(observed)
@@ -570,19 +729,80 @@ class ObservationStore:
                     "primary_exchange": primary_exchange,
                     "active": None if active is None else bool(active),
                     "name": name,
+                    "public_ids": [],
+                    "lineage_links": [],
                 }
             )
+        links = {row["observation_id"]: [] for row in rows}
+        link_query = (
+            "SELECT l.observation_id,l.source,i.plan_id,i.export_id,i.meta_export_path,"
+            "m.catalogue_generation,m.source_selection_json,m.identity_count,"
+            "l.range_id,l.public_id,l.range_json "
+            "FROM lineage_links l JOIN observations o ON o.id=l.observation_id "
+            "JOIN imports i ON i.source=l.source "
+            "LEFT JOIN metadata_exports m ON m.export_id=i.export_id WHERE o.ticker=?"
+        )
+        link_parameters = [ticker]
+        if query_date is not None:
+            link_query += " AND o.query_date=?"
+            link_parameters.append(query_date)
+        link_query += " ORDER BY l.observation_id,m.catalogue_generation,l.public_id,l.range_id,l.source"
+        for link in self.db.execute(link_query, link_parameters):
+            (
+                observation_id,
+                source,
+                plan_id,
+                export_id,
+                meta_export_path,
+                catalogue_generation,
+                source_selection,
+                identity_count,
+                range_id,
+                public_id,
+                range_json,
+            ) = link
+            links[observation_id].append(
+                {
+                    "source": source,
+                    "plan_id": plan_id,
+                    "export_id": export_id,
+                    "meta_export_path": meta_export_path,
+                    "catalogue_generation": catalogue_generation,
+                    "source_selection": json.loads(source_selection) if source_selection else None,
+                    "exported_identity_count": identity_count,
+                    "range_id": range_id,
+                    "public_id": public_id,
+                    "range": json.loads(range_json),
+                }
+            )
+        for row in rows:
+            row["lineage_links"] = links[row["observation_id"]]
+            row["public_ids"] = sorted({link["public_id"] for link in row["lineage_links"]})
         return rows
 
     def stats(self):
         return {
             "database": str(self.path),
             "imports": self.db.execute("SELECT count(*) FROM imports").fetchone()[0],
+            "metadata_exports": self.db.execute("SELECT count(*) FROM metadata_exports").fetchone()[0],
+            "bound_imports": self.db.execute(
+                "SELECT count(*) FROM imports WHERE export_id IS NOT NULL"
+            ).fetchone()[0],
+            "unbound_imports": self.db.execute(
+                "SELECT count(*) FROM imports WHERE export_id IS NULL"
+            ).fetchone()[0],
             "observations": self.db.execute("SELECT count(*) FROM observations").fetchone()[0],
             "ticker_dates": self.db.execute(
                 "SELECT count(*) FROM (SELECT ticker,query_date FROM observations GROUP BY ticker,query_date)"
             ).fetchone()[0],
             "lineage_links": self.db.execute("SELECT count(*) FROM lineage_links").fetchone()[0],
+            "linked_observations": self.db.execute(
+                "SELECT count(DISTINCT observation_id) FROM lineage_links"
+            ).fetchone()[0],
+            "unlinked_observations": self.db.execute(
+                "SELECT count(*) FROM observations o LEFT JOIN lineage_links l ON l.observation_id=o.id "
+                "WHERE l.observation_id IS NULL"
+            ).fetchone()[0],
             "current_field_counts": {
                 field: self.db.execute(
                     f"SELECT count({field}) FROM observations WHERE is_current_version=1"
@@ -605,6 +825,8 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     importer = commands.add_parser("import-run", help="split one completed run into dated ticker observations")
     importer.add_argument("run")
+    importer.add_argument("--meta-export", required=True)
+    importer.add_argument("--plan-handoff", help="applicable completed plan required for a legacy range run")
     query = commands.add_parser("lookup", help="read retained observations without HTTP or source access")
     query.add_argument("ticker")
     query.add_argument("--date")
@@ -613,7 +835,11 @@ def main(argv=None):
     try:
         with ObservationStore(args.database) as database:
             if args.command == "import-run":
-                result = database.import_run(args.run)
+                result = database.import_run(
+                    args.run,
+                    args.meta_export,
+                    plan_handoff=args.plan_handoff,
+                )
             elif args.command == "lookup":
                 result = database.lookup(args.ticker, args.date)
             else:

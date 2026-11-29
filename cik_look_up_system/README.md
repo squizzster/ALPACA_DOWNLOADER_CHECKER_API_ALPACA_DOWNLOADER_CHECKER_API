@@ -8,19 +8,23 @@ uncached HTTP requests. Keys are sent in the Authorization header and never logg
 ## Dated ticker observations in SQLite
 
 ```bash
-python3.11 -B observation_store.py import-run runs/<completed-run>
+python3.11 -B observation_store.py import-run runs/<completed-run> \
+  --meta-export lineage_export/manifest.json
 python3.11 -B observation_store.py lookup BBBY
 python3.11 -B observation_store.py lookup BBBY --date 2023-05-02
 python3.11 -B observation_store.py stats
 ```
 
-The offline importer accepts completed or explicitly interrupted maximum-coverage
-run directories, completed historical trial reports and individual dated lookup
-reports. Its database defaults to `state/cik_observations.sqlite3`; `--database`
-before the subcommand selects another file inside this trial directory. It makes
-no provider requests, opens neither response cache, and carries each producer's
-completed result without reinterpreting its HTTP response. Undated early active
-experiments cannot enter this dated boundary.
+The offline importer requires the completed metadata export applicable to its input
+and accepts completed or explicitly interrupted maximum-coverage run directories,
+completed historical trial reports and individual dated lookup reports. Its database
+defaults to `state/cik_observations.sqlite3`; `--database` before the subcommand
+selects another file inside this trial directory. It makes no provider requests,
+opens neither response cache, and carries each producer's completed result without
+reinterpreting its HTTP response. New range-run handoffs carry the export binding and
+must match `--meta-export`. A legacy range run additionally requires its accepted
+`--plan-handoff`, which supplies the binding already selected by that producer.
+Undated early active experiments cannot enter this dated boundary.
 
 `observations` indexes each retained result by ticker and explicit `query_date`.
 It promotes CIK, composite and share-class FIGI, security type, primary exchange,
@@ -41,11 +45,17 @@ its last-checked time advances. A uniqueness constraint on ticker, date and mate
 result prevents duplicate result rows. Lookup returns all distinct versions in order
 and marks the current one; it never silently chooses between different ticker dates.
 
-`lineage_links` separately retains each source run, range ID, public ID and original
-range description. Identical provider observations can therefore serve multiple
-links without merging securities. These links describe the importing run's lineage;
-they do not automatically claim applicability to a changed export. A CIK identifies
-an SEC registrant and does not establish that two security classes are identical.
+`metadata_exports` retains the canonical manifest, catalogue generation, selection
+and identity count. Every new `imports` row references one such export. `lineage_links`
+separately retains each source run, range ID, public ID and original range description.
+Identical provider observations can therefore serve multiple links without merging
+securities. Planned runs reuse their completed range links. For a dated report that
+did not carry ranges, the importer streams the selected export once and attaches every
+public ID whose ticker range contains the query date; zero or multiple matches remain
+explicit. Lookup returns `public_ids` and the complete export-qualified link records.
+These links describe applicability to their exact export and never silently transfer
+to a changed export. A CIK identifies an SEC registrant and does not establish that
+two security classes are identical.
 
 An `imports` acknowledgement and any applicable `lineage_links` commit with the
 observation updates in one transaction. Repeating an import returns that

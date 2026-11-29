@@ -38,5 +38,10 @@
     "modifications": [
       "Version distinct dated ticker results in API request order, expose one current result per ticker/date while retaining changed prior responses, advance only the existing row's last-checked time for an identical result and reactivate an older matching row without duplication, promote CIK, FIGIs, security type, exchange, active status and name into SQLite columns, migrate version-1 databases from their accepted JSON rows, import completed individual and interrupted-peer results, and retain complete provider objects in new individual lookup reports."
     ]
+  },
+  {
+    "modifications": [
+      "Bind every new SQLite import to an explicit completed metadata export, carry that export selector through new range-run handoffs, preserve catalogue generation and public-ID range links in relational tables and lookup output, reject mismatched range runs, and resolve unplanned dated reports against every matching ticker/date range without collapsing ambiguity."
+    ]
   }
 ]

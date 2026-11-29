@@ -22,7 +22,7 @@ from test_meta_batch import MANIFEST, FakeClient, match, record
 
 def selected(rows=(), active=(), size=400):
     plan = compile_plan(MANIFEST, SESSIONS[-1], session_windows(rows, SESSIONS), active, size)
-    return {"plan": plan, "plan_id": digest(plan)}
+    return {"selector": {"manifest": MANIFEST}, "plan": plan, "plan_id": digest(plan)}
 
 
 class SuperBatchTests(unittest.TestCase):
@@ -86,6 +86,8 @@ class SuperBatchTests(unittest.TestCase):
         )
         self.assertTrue(summary["complete"])
         self.assertEqual(summary["completed_ranges"], 401)
+        self.assertEqual(summary["version"], 2)
+        self.assertEqual(summary["metadata_export"]["catalogue_generation"], MANIFEST["catalogue_generation"])
         self.assertEqual(client.requests, [request])
 
     def test_shared_ticker_owners_remain_separate(self):
