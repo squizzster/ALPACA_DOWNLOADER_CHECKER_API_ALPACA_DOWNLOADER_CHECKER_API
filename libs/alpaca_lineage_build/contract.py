@@ -42,6 +42,7 @@ from .correlation_policy_contract import (
     RETAINED_V105_SEMANTIC_SHA256,
     RETAINED_V106_SEMANTIC_SHA256,
     RETAINED_V107_SEMANTIC_SHA256,
+    RETAINED_V108_SEMANTIC_SHA256,
     retained_v78_policy,
     retained_v79_policy,
     retained_v80_policy,
@@ -72,6 +73,7 @@ from .correlation_policy_contract import (
     retained_v105_policy,
     retained_v106_policy,
     retained_v107_policy,
+    retained_v108_policy,
     reusable_policy,
     valid_sha256,
 )
@@ -79,7 +81,7 @@ from .correlation_policy_contract import (
     SUPPORTED_POLICY_SCHEMA_VERSIONS as SUPPORTED_POLICY_SCHEMA_VERSIONS,
 )
 
-RUNTIME_VERSION = 137
+RUNTIME_VERSION = 138
 COMPUTATION_REVISION = 2
 # A runtime repair is not a new data policy. DO NOT force completed stores through
 # reconstruction merely to align runtime and persisted publication version numbers.
@@ -234,6 +236,7 @@ def retained_v79_decision(document: dict) -> bool:
             (37, 106),
             (37, 107),
             (37, 108),
+            (37, 109),
         }
         and COMPUTATION_REVISION == 2
         and reusable_computation(document)
@@ -441,21 +444,33 @@ def retained_v93_decision(document):
 def reusable_decision(document: dict) -> bool:
     """Accept current outputs and exactly applicable retained-policy handoffs."""
     if isinstance(document, dict) and isinstance(document.get("versions"), dict):
-        if document["versions"].get("correlation") == 107 and PRODUCTION_CORRELATION_VERSION == 108:
+        if document["versions"].get("correlation") == 108 and PRODUCTION_CORRELATION_VERSION == 109:
+            return (
+                reusable_computation(document)
+                and document["versions"]
+                == {**versions(), "correlation": 108, "correlation_policy_sha256": RETAINED_V108_SEMANTIC_SHA256}
+                and retained_v108_policy(document.get("correlation_policy"))
+            )
+        if document["versions"].get("correlation") == 107 and PRODUCTION_CORRELATION_VERSION in (108, 109):
             return (
                 reusable_computation(document)
                 and document["versions"]
                 == {**versions(), "correlation": 107, "correlation_policy_sha256": RETAINED_V107_SEMANTIC_SHA256}
                 and retained_v107_policy(document.get("correlation_policy"))
             )
-        if document["versions"].get("correlation") == 106 and PRODUCTION_CORRELATION_VERSION in (107, 108):
+        if document["versions"].get("correlation") == 106 and PRODUCTION_CORRELATION_VERSION in (107, 108, 109):
             return (
                 reusable_computation(document)
                 and document["versions"]
                 == {**versions(), "correlation": 106, "correlation_policy_sha256": RETAINED_V106_SEMANTIC_SHA256}
                 and retained_v106_policy(document.get("correlation_policy"))
             )
-        if document["versions"].get("correlation") == 105 and PRODUCTION_CORRELATION_VERSION in (106, 107, 108):
+        if document["versions"].get("correlation") == 105 and PRODUCTION_CORRELATION_VERSION in (
+            106,
+            107,
+            108,
+            109,
+        ):
             return (
                 reusable_computation(document)
                 and document["versions"]
@@ -467,6 +482,7 @@ def reusable_decision(document: dict) -> bool:
             106,
             107,
             108,
+            109,
         ):
             return (
                 reusable_computation(document)
@@ -480,6 +496,7 @@ def reusable_decision(document: dict) -> bool:
             106,
             107,
             108,
+            109,
         ):
             return (
                 reusable_computation(document)
@@ -494,6 +511,7 @@ def reusable_decision(document: dict) -> bool:
             106,
             107,
             108,
+            109,
         ):
             return (
                 reusable_computation(document)
@@ -509,6 +527,7 @@ def reusable_decision(document: dict) -> bool:
             106,
             107,
             108,
+            109,
         ):
             return (
                 reusable_computation(document)
@@ -525,6 +544,7 @@ def reusable_decision(document: dict) -> bool:
             106,
             107,
             108,
+            109,
         ):
             return (
                 reusable_computation(document)
@@ -542,6 +562,7 @@ def reusable_decision(document: dict) -> bool:
             106,
             107,
             108,
+            109,
         ):
             return (
                 reusable_computation(document)
@@ -560,6 +581,7 @@ def reusable_decision(document: dict) -> bool:
             106,
             107,
             108,
+            109,
         ):
             return (
                 reusable_computation(document)
@@ -579,6 +601,7 @@ def reusable_decision(document: dict) -> bool:
             106,
             107,
             108,
+            109,
         ):
             return (
                 reusable_computation(document)
@@ -599,6 +622,7 @@ def reusable_decision(document: dict) -> bool:
             106,
             107,
             108,
+            109,
         ):
             return (
                 reusable_computation(document)
@@ -620,6 +644,7 @@ def reusable_decision(document: dict) -> bool:
             106,
             107,
             108,
+            109,
         ):
             return (
                 reusable_computation(document)
@@ -642,6 +667,7 @@ def reusable_decision(document: dict) -> bool:
             106,
             107,
             108,
+            109,
         ):
             # Completed decisions retain their scope. An explicit selected recovery
             # or ordinary changed inputs can take the current evaluator.
@@ -667,6 +693,7 @@ def reusable_decision(document: dict) -> bool:
             106,
             107,
             108,
+            109,
         ):
             return retained_v93_decision(document)
         if document["versions"].get("correlation") == 92 and PRODUCTION_CORRELATION_VERSION in (
@@ -686,6 +713,7 @@ def reusable_decision(document: dict) -> bool:
             106,
             107,
             108,
+            109,
         ):
             return retained_v92_decision(document)
         if document["versions"].get("correlation") == 91 and PRODUCTION_CORRELATION_VERSION in (
@@ -706,6 +734,7 @@ def reusable_decision(document: dict) -> bool:
             106,
             107,
             108,
+            109,
         ):
             return retained_v91_decision(document)
         if document["versions"].get("correlation") == 90 and PRODUCTION_CORRELATION_VERSION in (
@@ -727,6 +756,7 @@ def reusable_decision(document: dict) -> bool:
             106,
             107,
             108,
+            109,
         ):
             return retained_v90_decision(document)
         if document["versions"].get("correlation") == 89 and PRODUCTION_CORRELATION_VERSION in (
@@ -749,6 +779,7 @@ def reusable_decision(document: dict) -> bool:
             106,
             107,
             108,
+            109,
         ):
             return retained_v89_decision(document)
         if document["versions"].get("correlation") == 88 and PRODUCTION_CORRELATION_VERSION in (
@@ -772,6 +803,7 @@ def reusable_decision(document: dict) -> bool:
             106,
             107,
             108,
+            109,
         ):
             return retained_v88_decision(document)
         if document["versions"].get("correlation") == 87 and PRODUCTION_CORRELATION_VERSION in (
@@ -796,6 +828,7 @@ def reusable_decision(document: dict) -> bool:
             106,
             107,
             108,
+            109,
         ):
             return retained_v87_decision(document)
         if document["versions"].get("correlation") == 86 and PRODUCTION_CORRELATION_VERSION in (
@@ -821,6 +854,7 @@ def reusable_decision(document: dict) -> bool:
             106,
             107,
             108,
+            109,
         ):
             return retained_v86_decision(document)
         if document["versions"].get("correlation") == 85 and PRODUCTION_CORRELATION_VERSION in (
@@ -847,6 +881,7 @@ def reusable_decision(document: dict) -> bool:
             106,
             107,
             108,
+            109,
         ):
             return retained_v85_decision(document)
         if document["versions"].get("correlation") == 84 and PRODUCTION_CORRELATION_VERSION in (
@@ -874,6 +909,7 @@ def reusable_decision(document: dict) -> bool:
             106,
             107,
             108,
+            109,
         ):
             return retained_v84_decision(document)
         if document["versions"].get("correlation") == 83 and PRODUCTION_CORRELATION_VERSION in (
@@ -902,6 +938,7 @@ def reusable_decision(document: dict) -> bool:
             106,
             107,
             108,
+            109,
         ):
             return retained_v83_decision(document)
         if document["versions"].get("correlation") == 82 and PRODUCTION_CORRELATION_VERSION in (
@@ -931,6 +968,7 @@ def reusable_decision(document: dict) -> bool:
             106,
             107,
             108,
+            109,
         ):
             return retained_v82_decision(document)
         if document["versions"].get("correlation") == 81 and PRODUCTION_CORRELATION_VERSION in (
@@ -961,6 +999,7 @@ def reusable_decision(document: dict) -> bool:
             106,
             107,
             108,
+            109,
         ):
             return retained_v81_decision(document)
         if document["versions"].get("correlation") == 78:
@@ -994,6 +1033,7 @@ def reusable_decision(document: dict) -> bool:
             106,
             107,
             108,
+            109,
         ):
             return retained_v80_decision(document)
         if document["versions"].get("correlation") == 79 and PRODUCTION_CORRELATION_VERSION in (
@@ -1026,6 +1066,7 @@ def reusable_decision(document: dict) -> bool:
             106,
             107,
             108,
+            109,
         ):
             return retained_v79_decision(document)
     return current_decision(document)

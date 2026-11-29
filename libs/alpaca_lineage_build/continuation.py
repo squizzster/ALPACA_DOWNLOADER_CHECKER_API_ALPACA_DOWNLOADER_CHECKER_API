@@ -513,6 +513,36 @@ def _valid_current_source_handoff(previous):
             and all(_valid_day(proof[key]) for key in ("first", "last"))
             and proof["first"] <= proof["last"]
         )
+    elif proof["version"] == 7:
+        try:
+            observed = datetime.fromisoformat(proof.get("observed_at"))
+        except (TypeError, ValueError):
+            return False
+        return (
+            set(proof)
+            == fields
+            | {
+                "departed_asset_id",
+                "departure_action_id",
+                "departure_date",
+                "inert_first",
+                "inert_last",
+                "observed_at",
+            }
+            and observed.tzinfo is not None
+            and proof["symbol"] == previous.get("symbol")
+            and all(_valid_text(proof[key]) for key in ("asset_id", "departed_asset_id", "departure_action_id"))
+            and proof["asset_id"] != proof["departed_asset_id"]
+            and all(
+                _valid_day(proof[key])
+                for key in ("first", "last", "departure_date", "inert_first", "inert_last")
+            )
+            and proof["departure_date"]
+            == proof["inert_first"]
+            <= proof["inert_last"]
+            < proof["first"]
+            <= proof["last"]
+        )
     elif proof["version"] == 5:
         try:
             observed = datetime.fromisoformat(proof.get("observed_at"))

@@ -30,6 +30,7 @@ def correlate(
     closed_sources=None,
     closed_evidence=None,
     closed_report_loader=None,
+    retained_symbol_observations=None,
 ):
     """Run the shared compiled policy against one already-loaded complete group."""
     # Correlation owns NEW identity decisions. Inputs/evidence already crossed
@@ -50,6 +51,7 @@ def correlate(
         closed_sources=closed_sources,
         closed_evidence=closed_evidence,
         closed_report_loader=closed_report_loader,
+        retained_symbol_observations=retained_symbol_observations,
     )
     return reports
 

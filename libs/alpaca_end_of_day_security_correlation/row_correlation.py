@@ -11,6 +11,7 @@ from libs.alpaca_security_lineage import EXCHANGE_TEST_SYMBOL, HISTORICAL_MARKET
 from . import (
     due_bill_cash,
     public_common_continuation,
+    rename_gap_prefix,
     same_ticker_distribution,
     security_relations,
     sourced_rename,
@@ -22,6 +23,7 @@ from .closed_departure import (
     DatedCurrentAnchorOwnership,
     IndependentPeerSplitOwnership,
     ObservedCurrentSessionOwnership,
+    ResumedDepartureOwnership,
     assess_current_source,
     continue_current_source,
     extend_split_ownership,
@@ -197,6 +199,7 @@ class _RowRuleContext:
     current_source_ownership: BoundedSourceOwnership | None = None
     split_predecessor_interval: TickerOwnershipInterval | None = None
     unit_episode: unit_origin_episode.UnitOriginEpisodeBounds | None = None
+    rename_prefix: rename_gap_prefix.RenameGapPrefix | None = None
     sourced_rename_mapping: sourced_rename.RenameCertificate | sourced_rename.DisputedMapping | None = None
     former_occupation: tuple[FormerTickerPeriods, ...] = ()
     due_bill_intervals: tuple[TickerOwnershipInterval, ...] = ()
@@ -323,6 +326,9 @@ class CorrelationCache:
         independent_split_peers=False,
         bounded_split_predecessors=False,
         unit_origin_episodes=False,
+        resumed_departure_episodes=False,
+        rename_gap_prefixes=False,
+        retained_symbol_observations=None,
         resumed_current_sources=False,
         observed_current_sessions=False,
         cross_label_stock_merger_occupation=False,
@@ -357,6 +363,10 @@ class CorrelationCache:
         self.independent_split_peers = independent_split_peers
         self.bounded_split_predecessors = bounded_split_predecessors
         self.unit_origin_episodes = unit_origin_episodes
+        self.resumed_departure_episodes = resumed_departure_episodes
+        self.rename_gap_prefixes = rename_gap_prefixes
+        self.retained_symbol_observations = retained_symbol_observations or {}
+        self._rename_gap_prefixes = {}
         self.resumed_current_sources = resumed_current_sources
         self.observed_current_sessions = observed_current_sessions
         self.cross_label_stock_merger_occupation = cross_label_stock_merger_occupation
@@ -596,6 +606,8 @@ class CorrelationCache:
                     allow_resumed_current_source=self.resumed_current_sources,
                     allow_observed_current_session=self.observed_current_sessions,
                     independent_split_peers=self.independent_split_peers,
+                    allow_resumed_departure=self.resumed_departure_episodes,
+                    retained_symbol_observation=self.retained_symbol_observations.get(symbol),
                     selected_sources=self.selected_evidence if self.rename_scope_complete else None,
                     **kwargs,
                 )
@@ -673,6 +685,18 @@ class CorrelationCache:
             )
         return self._due_bill_intervals[symbol]
 
+    def rename_gap_prefix(self, symbol, lineage, intervals, edges, gap):
+        if not self.rename_gap_prefixes or not self.rename_scope_complete:
+            return None
+        if symbol not in self._rename_gap_prefixes:
+            work = self._name_change_sources.get(symbol)
+            self._rename_gap_prefixes[symbol] = (
+                rename_gap_prefix.assess(symbol, lineage, intervals, edges, self.prepared_source(work), gap)
+                if work is not None
+                else None
+            )
+        return self._rename_gap_prefixes[symbol]
+
     def inherit_continuity(self, established):
         # Same selected inputs and established rules; only the certified fourth
         # rule changes. Reuse the completed chronology and continuity authorities.
@@ -695,6 +719,8 @@ class CorrelationCache:
         self._current_source_ownership = dict(established._current_source_ownership)
         self._split_predecessor_intervals = dict(established._split_predecessor_intervals)
         self._unit_origin_episodes = dict(established._unit_origin_episodes)
+        self._rename_gap_prefixes = dict(established._rename_gap_prefixes)
+        self.retained_symbol_observations = established.retained_symbol_observations
         self.cash_due_bill_continuations = established.cash_due_bill_continuations
         self._due_bill_intervals = established._due_bill_intervals
         self._session_consensus = dict(established._session_consensus)
@@ -1954,10 +1980,46 @@ def _apply_unit_origin_episode_rule(context):
     return None
 
 
+def _apply_rename_gap_prefix_rule(context):
+    prefix = context.rename_prefix
+    if prefix is None or not prefix.contains(context.session_date):
+        return None
+    excluded = _carry_forward_disposition(context)
+    if excluded is not None:
+        return excluded
+    return _RowDecision(
+        branch=CORRELATED_BRANCH,
+        asset_id=prefix.asset_id,
+        cusip=prefix.cusip,
+        interval=prefix.interval,
+        identity_confidence="dated_same_issue_rename_before_reuse",
+        correlation_method=rename_gap_prefix.NAME,
+        warning_codes=("traded_prefix_only_no_intervening_coverage",),
+    )
+
+
+def _apply_resumed_departure_rule(context):
+    proof = context.current_source_ownership
+    if not isinstance(proof, ResumedDepartureOwnership):
+        return None
+    day = context.session_date.isoformat()
+    if proof.inert_first <= day <= proof.inert_last:
+        return _RowDecision(
+            branch=UNCORRELATED_BRANCH,
+            reason_codes=("inert_carry_after_former_label_departure",),
+            correlation_method=proof.method,
+        )
+    if proof.contains(context.session_date):
+        return _carry_forward_disposition(context) or _bounded_current_candidate(proof, context.session_date)
+    return None
+
+
 CANDIDATE_ROW_CORRELATION_RULES = (
     RowCorrelationRule(EXPLICIT_SPLIT_SOURCE_RULE, _apply_explicit_split_source_rule),
     RowCorrelationRule(split_predecessor_candidate.NAME, _apply_explicit_split_predecessor_rule),
     RowCorrelationRule(unit_origin_episode.NAME, _apply_unit_origin_episode_rule),
+    RowCorrelationRule(rename_gap_prefix.NAME, _apply_rename_gap_prefix_rule),
+    RowCorrelationRule(ResumedDepartureOwnership.method, _apply_resumed_departure_rule),
 )
 
 
@@ -2282,6 +2344,11 @@ def correlate_download_rows(
         )
         if cache is not None
         else (),
+        rename_prefix=cache.rename_gap_prefix(
+            requested_symbol, lineage, intervals, uuid_lineage_edges, ticker_reuse_gap
+        )
+        if cache is not None
+        else None,
         selected_asof_interval=selected_interval,
         selected_asof_identity_chain_asset_ids=selected_identity_chain_asset_ids,
         intervals=intervals,

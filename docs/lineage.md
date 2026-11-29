@@ -584,6 +584,19 @@ and [ownership rules](../libs/alpaca_end_of_day_security_correlation/ownership_i
     distinguish an independent, separately identified unit/warrant trading alongside the current security. Inherit
     existing UUID links only.
     [Closed-departure certificate](../libs/alpaca_end_of_day_security_correlation/closed_departure.py)
+- **Renamed prefix before ticker reuse.** A completed reuse gap may retain the earlier informative traded
+  prefix when a native same-UUID/CUSIP rename falls strictly inside the gap, the exact alias endpoint identifies
+  one historical owner, and the later current occupant is distinct. The renamed issuer may remain active under
+  its new label. Conflicting owners, actions or prolonged carried prices veto the connection. This assigns only
+  observed prefix sessions; it does not bridge missing dates or turn a merger into a rename.
+- **Resumed trading after a former-label departure.** A native dated departure, matching old endpoint and
+  prolonged all-view inert separator can bound a distinct current occupant's resumed literal tape. The exact
+  current lookup must have a compatible native observation within pricing/action coverage and before the next
+  regular open. A retained individual observation keeps its original timestamp when the aggregate catalogue
+  refresh is later. Differing prices alone do not identify an owner; an exact successor copy vetoes the result.
+  Short quiet tails can remain within an otherwise informative episode. Earlier ownership stays separate,
+  inert rows remain unpublished, and completed non-observation dispositions take precedence. The completed
+  source ownership carries forward under its actual binding without repeating the episode assessment.
 - **Vacant reused ticker.** Certify a complete prolonged bridge as non-observation only between accepted direct
   same-identity renames of distinct UUID/CUSIP occupants. Require no intervening owner, exact full session grid of
   flat zero-activity/zero-VWAP rows in eight views, raw carry of departing close, traded adjacent rows and

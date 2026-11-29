@@ -34,7 +34,7 @@ class BoundedPolicyCompatibilityTests(TestCase):
 
     def test_frozen_control_is_exact_and_never_restamped_or_reopened(self):
         self.assertEqual(self.frozen.semantic_sha256, RETAINED_V107_SEMANTIC_SHA256)
-        self.assertEqual(self.current.implementation_correlation_version, 108)
+        self.assertEqual(self.current.implementation_correlation_version, 109)
         completed = self.completed()
         before = deepcopy(completed)
         with (
@@ -60,8 +60,8 @@ class BoundedPolicyCompatibilityTests(TestCase):
             with self.subTest(document=document):
                 self.assertFalse(contract.reusable_decision(document))
         with (
-            patch.object(contract, "PRODUCTION_CORRELATION_VERSION", 109),
-            patch.object(contract, "CORRELATION_VERSION", 109),
+            patch.object(contract, "PRODUCTION_CORRELATION_VERSION", 110),
+            patch.object(contract, "CORRELATION_VERSION", 110),
         ):
             self.assertFalse(contract.reusable_decision(self.completed()))
 
@@ -92,8 +92,8 @@ class FuturePolicyPublicationTests(NativeCase):
         index = storage.read_index(self.root)["symbols"]
         self.assertEqual(index["TEST"], baseline)
         for name in ("YXNEXT", "ZQALT"):
-            self.assertEqual(index[name]["versions"]["correlation"], 108)
+            self.assertEqual(index[name]["versions"]["correlation"], 109)
             self.assertEqual(
-                index[name]["correlation_policy"]["execution_profile"], "correlation_v108_policy_engine"
+                index[name]["correlation_policy"]["execution_profile"], "correlation_v109_policy_engine"
             )
             self.assertTrue(contract.current_decision(index[name]))

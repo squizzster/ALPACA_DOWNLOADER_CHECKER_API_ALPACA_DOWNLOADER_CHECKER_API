@@ -521,6 +521,7 @@ def _compile_schema_four(
         (105, 37),
         (106, 37),
         (107, 37),
+        (108, 37),
         (CORRELATION_VERSION, LINEAGE_VERSION),
     }:
         raise CorrelationPolicyError(
@@ -674,6 +675,7 @@ def _compile_schema_four(
                 (105, 37),
                 (106, 37),
                 (107, 37),
+                (108, 37),
                 (CORRELATION_VERSION, LINEAGE_VERSION),
             }
             else "published_reference"
@@ -931,14 +933,19 @@ def schema_four_row_rules(correlation_version):
     """Keep older completed cascades intact while admitting the new producers."""
     if correlation_version < 108:
         return tuple(ROW_CORRELATION_RULES)
-    position = next(
-        i for i, rule in enumerate(ROW_CORRELATION_RULES) if rule.name == "unique_uuid_candidate_with_warnings"
-    )
-    return (
-        *ROW_CORRELATION_RULES[:position],
-        *CANDIDATE_ROW_CORRELATION_RULES,
-        *ROW_CORRELATION_RULES[position:],
-    )
+    additions = {rule.name: rule for rule in CANDIDATE_ROW_CORRELATION_RULES}
+    new_names = {
+        "historical_same_issue_rename_before_reuse_gap": "ticker_reuse_gap_guard",
+        "current_source_after_departure_and_inert_bridge": "latest_dated_ownership_interval_overlapping_claims",
+    }
+    result = []
+    for rule in ROW_CORRELATION_RULES:
+        if correlation_version >= 109:
+            result.extend(additions[name] for name, before in new_names.items() if before == rule.name)
+        if rule.name == "unique_uuid_candidate_with_warnings":
+            result.extend(item for name, item in additions.items() if name not in new_names)
+        result.append(rule)
+    return tuple(result)
 
 
 def read_policy_document(path: str | Path) -> tuple[bytes, dict]:

@@ -5,7 +5,7 @@ policy:
   policy_version: 1.0.0
   policy_role: production
   implementation:
-    correlation_version: 108
+    correlation_version: 109
     lineage_version: 37
   execution:
     established_fixed_point:
@@ -20,11 +20,13 @@ policy:
       - complete_current_identity_suffix_after_ticker_reuse_gap
       - inactive_current_identity_suffix_after_ticker_reuse_gap
       - dated_terminal_identity_suffix_after_ticker_reuse_gap
+      - historical_same_issue_rename_before_reuse_gap
       - ticker_reuse_gap_guard
       - one_session_distinct_uuid_transition
       - complete_current_symbol_run_after_authenticated_ticker_reuse
       - asof_selected_uuid_lineage_interval
       - exact_independently_resolved_predecessor_prefix
+      - current_source_after_departure_and_inert_bridge
       - latest_dated_ownership_interval_overlapping_claims
       - requested_symbol_dated_uuid_interval
       - bounded_explicit_split_source

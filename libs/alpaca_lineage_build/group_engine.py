@@ -558,6 +558,12 @@ def correlate_components(
                 selected_group=sorted(component),
                 unavailable_pricing=sorted(auxiliary),
                 auxiliary_evidence=auxiliary_evidence,
+                retained_symbol_observations={
+                    member: observation
+                    for member in members
+                    if (observation := (previous.get(member) or {}).get("last_observed_symbol_lookup"))
+                    is not None
+                },
                 evidence_generations={member: storage.document_digest(evidence[member]) for member in members},
                 pricing_generations={member: selected_inputs[member].source_sha256 for member in members},
             )

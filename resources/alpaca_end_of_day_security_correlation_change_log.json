@@ -239,7 +239,7 @@
   {
     "modifications": [
       "Within dated source-label competition, resolve a complete first informative trading episode when its exact existing departure interval aligns within four market sessions with the first prolonged last-close carry-forward bridge and the later resumed episode is separately terminally anchored. Require all eight grids, a complete prefix calendar, agreeing bridge observations and a unique supported departing owner.",
-      "Stop before every synthetic bridge row; reject earlier inactivity, incomplete prefixes, competing departures and positive contradictory owners. Preserve earlier as-of allocation, all UUID membership and later episode decisions; a later occupant’s undated terminal claim cannot erase the positively anchored original episode."
+      "Stop before every synthetic bridge row; reject earlier inactivity, incomplete prefixes, competing departures and positive contradictory owners. Preserve earlier as-of allocation, all UUID membership and later episode decisions; a later occupant\u2019s undated terminal claim cannot erase the positively anchored original episode."
     ]
   },
   {
@@ -676,6 +676,12 @@
   {
     "modifications": [
       "Add canonical generic rules for bounded explicit-split continuity, separately dated predecessors and unit-component trading episodes after prolonged inactivity. Preserve completed non-observation exclusions, independent recipient identities, competing owners, unchanged membership decisions and unresolved earlier scope."
+    ]
+  },
+  {
+    "modifications": [
+      "Add generic same-issue rename prefix and resumed ticker episode inference using native provider departures, bounded traded observations and compatible retained symbol lookup timestamps.",
+      "Carry completed resumed episode ownership and cache positive and negative group assessments without research facts or repeated producer work."
     ]
   }
 ]

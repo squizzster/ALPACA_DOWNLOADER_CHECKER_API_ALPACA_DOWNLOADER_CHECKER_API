@@ -53,7 +53,7 @@ class DebugPolicyTests(unittest.TestCase):
         with patch.object(storage, "read_index", side_effect=AssertionError("no store")):
             report = request("rules")
         self.assertEqual(len(report["ownership_rules"]), 4)
-        self.assertEqual(len(report["row_rules"]), 18)
+        self.assertEqual(len(report["row_rules"]), 20)
         self.assertFalse(report["numerical_source_selection"]["yaml_selectable"])
         for rule in report["row_rules"] + report["ownership_rules"]:
             code = rule["implementation"]

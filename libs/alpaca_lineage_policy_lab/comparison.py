@@ -273,6 +273,11 @@ def _load_group(
             "inputs": inputs,
             "receipts": receipts,
             "inference_evidence": inference_evidence,
+            "retained_symbol_observations": {
+                name: observation
+                for name, receipt in receipts.items()
+                if (observation := receipt.get("last_observed_symbol_lookup")) is not None
+            },
             "boundaries": boundaries,
             "receipt_generations": receipt_generations,
             "evidence_generations": evidence_generations,
@@ -372,6 +377,13 @@ def _compare_loaded_group(
             raise PolicyLabError("research refinement must use the registered generic producer")
     inputs = selected["inputs"]
     receipts = selected["receipts"]
+    retained_symbol_observations = selected.get("retained_symbol_observations")
+    if retained_symbol_observations is None:
+        retained_symbol_observations = {
+            name: observation
+            for name, receipt in receipts.items()
+            if (observation := receipt.get("last_observed_symbol_lookup")) is not None
+        }
     raw_evidence = selected.get("inference_evidence")
     if raw_evidence is None:
         raw_evidence = {symbol: receipt["evidence"] for symbol, receipt in receipts.items()}
@@ -446,6 +458,7 @@ def _compare_loaded_group(
             evidence_generations=evidence_generations,
             pricing_generations=selected["pricing_generations"],
             execution_trace=fallback_execution,
+            retained_symbol_observations=retained_symbol_observations,
         )
         if not isinstance(fallback_execution.get("reconciliation"), dict) or not isinstance(
             fallback_execution.get("ownership_fallback"), dict
@@ -471,6 +484,7 @@ def _compare_loaded_group(
             pricing_generations=selected["pricing_generations"],
             execution_trace=execution,
             evidence_projection=evidence,
+            retained_symbol_observations=retained_symbol_observations,
         )
         evidence_quality = execution.get("evidence_quality")
         active_suffix = execution.get("active_suffix")

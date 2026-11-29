@@ -7,7 +7,7 @@ from pathlib import Path
 from libs.alpaca_lineage_build import correlation_policy_contract as policies
 from libs.alpaca_lineage_build.contract import CorrelationPolicyError as PolicyLabError
 
-LAB_VERSION = 28
+LAB_VERSION = 29
 LAB_SCHEMA_VERSION = 8
 SUPPORTED_POLICY_SCHEMA_VERSIONS = frozenset((1, 2, 3, 4))
 LAB_REPORT_BOUNDARY = "alpaca_lineage_policy_lab_comparison"
@@ -47,6 +47,7 @@ FROZEN_BASELINE_POLICIES = {
     (37, 105): policies.RETAINED_V105_SEMANTIC_SHA256,
     (37, 106): policies.RETAINED_V106_SEMANTIC_SHA256,
     (37, 107): policies.RETAINED_V107_SEMANTIC_SHA256,
+    (37, 108): policies.RETAINED_V108_SEMANTIC_SHA256,
 }
 
 

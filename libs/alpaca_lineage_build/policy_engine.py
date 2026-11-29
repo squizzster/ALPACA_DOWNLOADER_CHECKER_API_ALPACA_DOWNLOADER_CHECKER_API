@@ -266,7 +266,7 @@ def _register_sources(cache: CorrelationCache, inputs: dict[str, Any]) -> None:
     cache.accepted_dated_identity_memberships = dated
 
 
-def _correlation_cache(policy) -> CorrelationCache:
+def _correlation_cache(policy, *, retained_symbol_observations=None) -> CorrelationCache:
     cache = CorrelationCache(
         sourced_rename_certificates=False,
         public_common_certificates=False,
@@ -291,6 +291,13 @@ def _correlation_cache(policy) -> CorrelationCache:
         independent_split_peers=any(rule.name == EXPLICIT_SPLIT_SOURCE_RULE for rule in policy.row_rules),
         bounded_split_predecessors=any(rule.name == SPLIT_PREDECESSOR_RULE for rule in policy.row_rules),
         unit_origin_episodes=any(rule.name == UNIT_EPISODE_RULE for rule in policy.row_rules),
+        resumed_departure_episodes=any(
+            rule.name == "current_source_after_departure_and_inert_bridge" for rule in policy.row_rules
+        ),
+        rename_gap_prefixes=any(
+            rule.name == "historical_same_issue_rename_before_reuse_gap" for rule in policy.row_rules
+        ),
+        retained_symbol_observations=retained_symbol_observations,
         observed_current_sessions=policy.implementation_correlation_version >= OBSERVED_CURRENT_SESSION_VERSION,
         cross_label_stock_merger_occupation=(
             policy.implementation_correlation_version >= CROSS_LABEL_STOCK_MERGER_VERSION
@@ -389,6 +396,7 @@ def _selected_group_cache(
     auxiliary_evidence=None,
     closed_sources=None,
     closed_evidence=None,
+    retained_symbol_observations=None,
 ):
     """Keep completed producers when a peer interrupts this immutable group.
 
@@ -399,7 +407,7 @@ def _selected_group_cache(
     """
 
     def new_cache():
-        cache = _correlation_cache(policy)
+        cache = _correlation_cache(policy, retained_symbol_observations=retained_symbol_observations)
         cache.selected_evidence = {**evidence, **(auxiliary_evidence or {})}
         auxiliary = set(auxiliary_evidence or {})
         cache.rename_scope_complete = (
@@ -436,6 +444,7 @@ def _selected_group_cache(
         tuple(sorted(unavailable_pricing)),
         tuple((name, view.source_sha256, id(view), id(evidence[name])) for name, view in sorted(inputs.items())),
         tuple((name, id(item)) for name, item in sorted((auxiliary_evidence or {}).items())),
+        tuple((name, id(item)) for name, item in sorted((retained_symbol_observations or {}).items())),
         tuple(
             (name, view.source_sha256, id(view.previous), id((closed_evidence or {})[name]))
             for name, view in sorted((closed_sources or {}).items())
@@ -453,6 +462,7 @@ def _selected_group_cache(
             tuple(evidence.values()),
             tuple((closed_evidence or {}).values()),
             tuple((closed_sources or {}).values()),
+            tuple((retained_symbol_observations or {}).values()),
         ),
         cache,
     )
@@ -777,6 +787,7 @@ def correlate_schema_four(
     closed_sources=None,
     closed_evidence=None,
     closed_report_loader=None,
+    retained_symbol_observations=None,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
     """Execute the schema-v4 frozen-baseline/two-phase contract in memory."""
     cache = _selected_group_cache(
@@ -789,6 +800,7 @@ def correlate_schema_four(
         auxiliary_evidence=auxiliary_evidence,
         closed_sources=closed_sources,
         closed_evidence=closed_evidence,
+        retained_symbol_observations=retained_symbol_observations,
     )
     cache.closed_sources = closed_sources or {}
     cache.closed_report_loader = closed_report_loader
@@ -999,6 +1011,7 @@ def evaluate_policy(
     closed_sources=None,
     closed_evidence=None,
     closed_report_loader=None,
+    retained_symbol_observations=None,
 ) -> dict[str, dict[str, Any]]:
     """Execute one compiled policy; there is no implicit Python-rule fallback."""
     from libs.alpaca_security_lineage.inference_evidence import accept_provider_evidence
@@ -1111,6 +1124,7 @@ def evaluate_policy(
             closed_sources=closed_sources,
             closed_evidence=closed_evidence,
             closed_report_loader=closed_report_loader,
+            retained_symbol_observations=retained_symbol_observations,
         )
         projected = evidence
 

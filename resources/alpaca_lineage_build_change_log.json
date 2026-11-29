@@ -565,7 +565,7 @@
   },
   {
     "modifications": [
-      "Allow selected read-only diagnostic groups to consume the operation’s completed immutable store/path acceptance without reopening its manifest; generation applicability remains independently checked."
+      "Allow selected read-only diagnostic groups to consume the operation\u2019s completed immutable store/path acceptance without reopening its manifest; generation applicability remains independently checked."
     ]
   },
   {
@@ -807,6 +807,12 @@
     "modifications": [
       "Promote generic bounded split and unit-episode rules through canonical policy 108 while preserving applicable earlier completed ownership and numerical decisions under their original provenance. Carry complete selected outputs into scoped publication without factual overlays or replay; borrow unchanged peers by their accepted receipt generations and reuse typed recovery selections.",
       "Freeze per-source journal provenance for explicitly borrowed peers under the accepted prepared-publication capability. Preserve their original policy through publication and interruption recovery without comparing completed semantic decisions again; reject unscoped mixed provenance and changed bindings."
+    ]
+  },
+  {
+    "modifications": [
+      "Publish correlation policy 109 with generic reused-label history rules and preserve applicable completed prior policy decisions.",
+      "Transport retained native symbol observations into selected inference and validate version-7 resumed source ownership handoffs."
     ]
   }
 ]

@@ -11,6 +11,7 @@ from libs.common.us_equity_market_session_calendar import (
     market_sessions_between,
 )
 
+from . import paired_symbol_observation, resumed_departure_episode
 from .action_identity import exact_cusip_lookup_asset, exact_symbol_lookup_asset
 from .dated_current_anchor import current_anchor_bounds
 from .name_change import (
@@ -124,6 +125,18 @@ class ObservedCurrentSessionOwnership(BoundedSourceOwnership):
     observed_at: str
 
 
+@dataclass(frozen=True)
+class ResumedDepartureOwnership(BoundedSourceOwnership):
+    version = 7
+    method = "current_source_after_departure_and_inert_bridge"
+    departed_asset_id: str
+    departure_action_id: str
+    departure_date: str
+    inert_first: str
+    inert_last: str
+    observed_at: str
+
+
 def current_asset(lineage, symbol):
     asset = exact_symbol_lookup_asset(lineage, symbol)
     if asset is None or not (
@@ -153,6 +166,7 @@ def restore_current_source(accepted):
         4: DatedCurrentAnchorOwnership,
         5: ObservedCurrentSessionOwnership,
         6: SplitContinuityOwnership,
+        7: ResumedDepartureOwnership,
     }[accepted["version"]]
     return proof(**{key: accepted[key] for key in proof.__dataclass_fields__})
 
@@ -538,6 +552,8 @@ def assess_current_source(
     allow_dated_current_anchor=False,
     allow_observed_current_session=False,
     independent_split_peers=False,
+    allow_resumed_departure=False,
+    retained_symbol_observation=None,
     selected_sources=None,
 ):
     """Certify exact observed rows, without dating a new security's birth.
@@ -592,6 +608,24 @@ def assess_current_source(
         return latest_observed()
     if not complete:
         return None
+
+    if allow_resumed_departure and selected_sources is not None:
+        observed = paired_symbol_observation.observed_at(
+            symbol, lineage, source, sessions[-1], asset, retained_symbol_observation
+        )
+        if observed is not None:
+            bounds = resumed_departure_episode.assess(
+                symbol,
+                lineage,
+                intervals,
+                edges,
+                work_items,
+                current_asset=asset,
+                observed_at=observed,
+                complete_sources=complete_sources,
+            )
+            if bounds is not None:
+                return ResumedDepartureOwnership(symbol, asset["id"], **asdict(bounds))
 
     if allow_dated_current_anchor and selected_sources is not None:
         bounds = current_anchor_bounds(

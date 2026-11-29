@@ -23,6 +23,11 @@ def accept_report(value, operation, *, allow_previous=False):
     binding = implementation_binding()
     bindings = [binding]
     current = tuple(binding[name] for name in ("debug", "policy_lab", "correlation_runtime", "lineage_runtime"))
+    if (allow_previous or operation == "coverage") and current == (29, 29, 116, 138):
+        # Recorded reports retain their policy and selected native observations.
+        binding = {**binding, "policy_lab": 28, "correlation_runtime": 115, "lineage_runtime": 137}
+        bindings.append(binding)
+        current = (29, 28, 115, 137)
     if (allow_previous or operation == "coverage") and current == (29, 28, 115, 137):
         # Frozen baseline admission and retained constructed outputs do not
         # change an applicable completed comparison or coverage decision.
