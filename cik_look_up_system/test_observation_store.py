@@ -1,5 +1,6 @@
 """Relational projection, ambiguity, atomic recovery and forbidden upstream work."""
 
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -21,7 +22,18 @@ def result(ticker="ABC", *, identity="identity", day="2026-11-27", cik="00000001
             "cik": cik,
             "cik_candidates": [cik] if cik else [],
             "disposition": disposition,
-            "provider_matches": [{"ticker": ticker, "cik": cik}],
+            "provider_matches": [
+                {
+                    "ticker": ticker,
+                    "name": "Example Security",
+                    "cik": cik,
+                    "composite_figi": "BBG000EXAMPLE",
+                    "share_class_figi": "BBG001EXAMPLE",
+                    "type": "CS",
+                    "primary_exchange": "XNYS",
+                    "active": True,
+                }
+            ],
             "retrieved_at": "2026-11-29T00:00:00Z",
             "request": request,
             "requests": [request],
@@ -115,15 +127,70 @@ class ObservationStoreTests(unittest.TestCase):
         first = self.completed([result()], "first")
         second = self.completed([result(cik="0000000456")], "second")
         third = self.completed([result(day="2020-01-02")], "third")
+        reverted = self.completed([result()], "reverted")
         with ObservationStore(self.database) as store:
             for source in (first, second, third):
                 store.import_run(source)
+            reactivated = store.import_run(reverted)
+            self.assertEqual(reactivated["reactivated_versions"], 1)
             self.assertEqual(len(store.lookup("ABC")), 3)
             self.assertEqual(
                 {row["cik"] for row in store.lookup("ABC", "2026-11-27")}, {"0000000123", "0000000456"}
             )
             self.assertEqual(len(store.lookup("ABC", "2020-01-02")), 1)
             self.assertEqual(store.stats()["ticker_dates"], 2)
+            versions = store.lookup("ABC", "2026-11-27")
+            self.assertEqual([row["version_int"] for row in versions], [1, 2])
+            self.assertEqual([row["is_current_version"] for row in versions], [True, False])
+
+    def test_promotes_provider_fields_and_leaves_conflicting_values_null(self):
+        consistent = result()
+        conflicting = result(ticker="XYZ", identity="conflict")
+        conflicting["observation"]["provider_matches"] = [
+            {
+                "ticker": "XYZ",
+                "name": "First",
+                "cik": "0000000123",
+                "composite_figi": "ONE",
+                "active": True,
+            },
+            {
+                "ticker": "XYZ",
+                "name": "Second",
+                "cik": "0000000123",
+                "composite_figi": "TWO",
+                "active": False,
+            },
+        ]
+        with ObservationStore(self.database) as store:
+            store.import_run(self.completed([consistent, conflicting]))
+            observed = store.lookup("ABC")[0]
+            self.assertEqual(observed["name"], "Example Security")
+            self.assertEqual(observed["composite_figi"], "BBG000EXAMPLE")
+            self.assertEqual(observed["share_class_figi"], "BBG001EXAMPLE")
+            self.assertEqual(observed["security_type"], "CS")
+            self.assertEqual(observed["primary_exchange"], "XNYS")
+            self.assertIs(observed["active"], True)
+            disputed = store.lookup("XYZ")[0]
+            self.assertIsNone(disputed["name"])
+            self.assertIsNone(disputed["composite_figi"])
+            self.assertIsNone(disputed["active"])
+            self.assertEqual(len(disputed["provider_matches"]), 2)
+
+    def test_same_material_result_reuses_version_despite_request_provenance(self):
+        first = result()
+        second = result(identity="new")
+        second["observation"]["retrieved_at"] = "2026-11-29T01:00:00Z"
+        second["observation"]["request"] += "&different-page=true"
+        second["observation"]["requests"] = [second["observation"]["request"]]
+        with ObservationStore(self.database) as store:
+            store.import_run(self.completed([first], "first"))
+            store.import_run(self.completed([second], "second"))
+            observations = store.lookup("ABC")
+            self.assertEqual(len(observations), 1)
+            self.assertEqual(observations[0]["version_int"], 1)
+            self.assertEqual(observations[0]["received_at_utc"], "2026-11-29T00:00:00Z")
+            self.assertEqual(observations[0]["last_checked_at_utc"], "2026-11-29T01:00:00Z")
 
     def test_new_run_reuses_identical_observation_and_keeps_new_link(self):
         first = self.completed([result()], "first")
@@ -133,6 +200,94 @@ class ObservationStoreTests(unittest.TestCase):
             store.import_run(second)
             self.assertEqual(store.stats()["observations"], 1)
             self.assertEqual(store.stats()["lineage_links"], 2)
+
+    def test_imports_completed_individual_report_and_rejects_undated_batch(self):
+        request = "GET /v3/reference/tickers/ABC?date=2026-11-27"
+        report = {
+            "schema_version": 1,
+            "started_at": "2026-11-29T00:00:00Z",
+            "finished_at": "2026-11-29T00:00:01Z",
+            "requested": 1,
+            "completed": 1,
+            "results": [
+                {
+                    "ticker": "ABC",
+                    "date": "2026-11-27",
+                    "request": request,
+                    "http_status": 200,
+                    "completed": True,
+                    "cache_file": cache_name(request),
+                    "cik": "0000000123",
+                    "received_at_utc": "2026-11-29T00:00:00Z",
+                    "provider_ticker": "ABC",
+                    "provider_name": "Example Security",
+                    "provider_matches": result()["observation"]["provider_matches"],
+                }
+            ],
+        }
+        report_path = self.root / "individual.json"
+        atomic_json(report_path, report)
+        undated = self.root / "undated.json"
+        atomic_json(undated, {**report, "kind": "active_batch"})
+        with ObservationStore(self.database) as store:
+            imported = store.import_run(report_path)
+            self.assertEqual(imported["source_items"], 1)
+            self.assertEqual(store.lookup("ABC")[0]["composite_figi"], "BBG000EXAMPLE")
+            with self.assertRaisesRegex(ValueError, "undated"):
+                store.import_run(undated)
+
+    def test_interrupted_range_run_imports_its_completed_peer_rows(self):
+        directory = self.completed([result()], complete=False, interrupted=True)
+        with ObservationStore(self.database) as store:
+            imported = store.import_run(directory)
+            self.assertEqual(imported["source_items"], 1)
+            self.assertEqual(store.stats()["observations"], 1)
+
+    def test_version_one_database_migrates_without_reopening_sources(self):
+        observed = result()["observation"]
+        identifier = "legacy-observation"
+        source = str(self.root / "legacy-run")
+        with sqlite3.connect(self.database) as database:
+            database.executescript(
+                "CREATE TABLE imports(source TEXT PRIMARY KEY,plan_id TEXT NOT NULL,"
+                "imported_at TEXT NOT NULL,summary_json TEXT NOT NULL);"
+                "CREATE TABLE observations(observation_id TEXT PRIMARY KEY,provider TEXT NOT NULL,"
+                "ticker TEXT NOT NULL,query_date TEXT NOT NULL,retrieved_at TEXT,"
+                "disposition TEXT NOT NULL,cik TEXT,result_json TEXT NOT NULL);"
+                "CREATE TABLE lineage_links(source TEXT NOT NULL REFERENCES imports(source),"
+                "range_id TEXT NOT NULL,public_id TEXT NOT NULL,observation_id TEXT NOT NULL "
+                "REFERENCES observations(observation_id),range_json TEXT NOT NULL,"
+                "PRIMARY KEY(source,range_id));"
+                "PRAGMA user_version=1;"
+            )
+            database.execute(
+                "INSERT INTO imports VALUES(?,?,?,?)",
+                (source, "legacy", "2026-11-29T00:00:00Z", '{"legacy":true}'),
+            )
+            database.execute(
+                "INSERT INTO observations VALUES(?,?,?,?,?,?,?,?)",
+                (
+                    identifier,
+                    "https://api.massive.com",
+                    "ABC",
+                    "2026-11-27",
+                    observed["retrieved_at"],
+                    observed["disposition"],
+                    observed["cik"],
+                    json.dumps(observed),
+                ),
+            )
+            database.execute(
+                "INSERT INTO lineage_links VALUES(?,?,?,?,?)",
+                (source, "range", "identity", identifier, '{"range_id":"range"}'),
+            )
+        with ObservationStore(self.database) as store:
+            migrated = store.lookup("ABC")[0]
+            self.assertEqual(migrated["version_int"], 1)
+            self.assertIs(migrated["is_current_version"], True)
+            self.assertEqual(migrated["composite_figi"], "BBG000EXAMPLE")
+            self.assertEqual(migrated["last_checked_at_utc"], observed["retrieved_at"])
+            self.assertEqual(store.db.execute("PRAGMA user_version").fetchone()[0], 2)
 
     def test_interruption_rolls_back_rows_and_acknowledgement_then_retry_completes(self):
         directory = self.completed([result()])

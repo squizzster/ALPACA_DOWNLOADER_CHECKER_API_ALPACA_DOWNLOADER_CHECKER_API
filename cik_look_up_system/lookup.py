@@ -16,7 +16,7 @@ from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-VERSION = 7
+VERSION = 8
 SCHEMA_VERSION = 1
 ROOT = Path(__file__).resolve().parent
 ORIGIN = "https://api.massive.com"
@@ -232,6 +232,9 @@ def result_for(item, record, cached):
         "cache_hit": cached,
         "cache_file": cache_name(item["request"]) if status is not None and completed(status) else None,
         "cik": cik.zfill(10) if status == 200 and matches and valid_cik else None,
+        "received_at_utc": record.get("retrieved_at"),
+        "provider_matches": [result] if status == 200 and matches else [],
+        "provider_request_id": body.get("request_id"),
         "provider_name": result.get("name"),
         "provider_ticker": result.get("ticker"),
         "provider_status": body.get("status"),

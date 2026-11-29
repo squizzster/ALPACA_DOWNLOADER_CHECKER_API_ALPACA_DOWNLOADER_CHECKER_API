@@ -33,5 +33,10 @@
     "modifications": [
       "Add an offline SQLite observation store that imports completed dated ticker decisions with separate lineage links and transactional import acknowledgements, preserving all provider evidence and conflicting observations without repeating HTTP or interpretation; accept metadata protocol 4's unchanged ticker-range and asset-snapshot inputs."
     ]
+  },
+  {
+    "modifications": [
+      "Version distinct dated ticker results in API request order, expose one current result per ticker/date while retaining changed prior responses, advance only the existing row's last-checked time for an identical result and reactivate an older matching row without duplication, promote CIK, FIGIs, security type, exchange, active status and name into SQLite columns, migrate version-1 databases from their accepted JSON rows, import completed individual and interrupted-peer results, and retain complete provider objects in new individual lookup reports."
+    ]
   }
 ]

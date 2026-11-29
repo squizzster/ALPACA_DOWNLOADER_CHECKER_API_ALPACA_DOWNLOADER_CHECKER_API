@@ -14,18 +14,32 @@ python3.11 -B observation_store.py lookup BBBY --date 2023-05-02
 python3.11 -B observation_store.py stats
 ```
 
-The offline importer consumes a completed maximum-coverage run's `summary.json`
-and `results.json`. Its database defaults to `state/cik_observations.sqlite3`;
-`--database` before the subcommand selects another file inside this trial directory.
-It makes no provider requests, opens neither response cache, and carries completed
-CIK decisions without interpreting provider records again.
+The offline importer accepts completed or explicitly interrupted maximum-coverage
+run directories, completed historical trial reports and individual dated lookup
+reports. Its database defaults to `state/cik_observations.sqlite3`; `--database`
+before the subcommand selects another file inside this trial directory. It makes
+no provider requests, opens neither response cache, and carries each producer's
+completed result without reinterpreting its HTTP response. Undated early active
+experiments cannot enter this dated boundary.
 
 `observations` indexes each retained result by ticker and explicit `query_date`.
-It preserves the CIK as text, disposition, retrieval time, full provider matches,
-and original request/cache references in `result_json`. A ticker crossing response
-pages keeps all its contributing requests. Missing tickers, matches without a CIK
-and ambiguous CIKs are completed observations too. Different observations for the
-same ticker/date coexist; lookup returns them all without choosing a winner.
+It promotes CIK, composite and share-class FIGI, security type, primary exchange,
+active status and dated provider name into nullable columns. The complete normalized
+result remains in `result_json`. `received_at_utc` records when that response
+version was first acquired, while `last_checked_at_utc` records the latest provider
+acquisition that returned the same material response. Neither is the historical
+query date or later SQL import time. Missing tickers, matches without a CIK and
+ambiguous CIKs retain distinct dispositions.
+
+Rows have an auto-increment ID and a monotonically increasing `version_int` per
+ticker/date. A partial unique index permits exactly one `is_current_version=1`
+row for that query. Repeating the current material provider result reuses its row;
+a repeat only advances `last_checked_at_utc`. A different result retires the current
+row and inserts the next version. A later reversion to an older value is a new
+check of that existing distinct result: its original row becomes current again and
+its last-checked time advances. A uniqueness constraint on ticker, date and material
+result prevents duplicate result rows. Lookup returns all distinct versions in order
+and marks the current one; it never silently chooses between different ticker dates.
 
 `lineage_links` separately retains each source run, range ID, public ID and original
 range description. Identical provider observations can therefore serve multiple
@@ -33,11 +47,13 @@ links without merging securities. These links describe the importing run's linea
 they do not automatically claim applicability to a changed export. A CIK identifies
 an SEC registrant and does not establish that two security classes are identical.
 
-An `imports` acknowledgement commits with the observations and links in one
-transaction. Repeating an import returns that completed acknowledgement without
-reopening source reports, hashing responses or reconstructing rows. Incomplete or
-incompatible runs are rejected; interrupted transactions leave completed peers
-intact. Source run directories are immutable after completion. This transition
+An `imports` acknowledgement and any applicable `lineage_links` commit with the
+observation updates in one transaction. Repeating an import returns that
+acknowledgement without reopening source reports, response caches or provider
+interpretation. Identical later checks do not create run-provenance rows. An
+explicitly interrupted run may contribute
+its committed completed peer rows; malformed or unacknowledged partial output is
+rejected. Source run directories are immutable after publication. This transition
 imports selected, completed ticker decisions, not every incidental provider row
 on a range page, whose pagination may not have been completed for that ticker.
 The HTTP runner and main CLI do not yet consume this independent observation store.

@@ -309,8 +309,15 @@ class LookupTests(unittest.TestCase):
 
     def test_cik_requires_success_and_matching_ticker(self):
         item = {"ticker": "AAPL", "request": request_for("AAPL", "2026-11-27")}
-        self.assertEqual(result_for(item, self.response(item["request"]), False)["cik"], "0000320193")
+        accepted = result_for(item, self.response(item["request"]), False)
+        self.assertEqual(accepted["cik"], "0000320193")
+        self.assertEqual(accepted["received_at_utc"], "2026-11-28T00:00:00Z")
+        self.assertEqual(accepted["provider_matches"][0]["ticker"], "AAPL")
         self.assertIsNone(result_for({**item, "ticker": "MSFT"}, self.response(item["request"]), False)["cik"])
+        self.assertEqual(
+            result_for({**item, "ticker": "MSFT"}, self.response(item["request"]), False)["provider_matches"],
+            [],
+        )
         self.assertIsNone(result_for(item, self.response(item["request"], 404), False)["cik"])
         malformed = self.response(item["request"], body="temporarily unavailable")
         self.assertTrue(result_for(item, malformed, False)["completed"])
