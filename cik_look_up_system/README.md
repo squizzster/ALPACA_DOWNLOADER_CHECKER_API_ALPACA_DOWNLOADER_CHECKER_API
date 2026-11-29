@@ -1,0 +1,390 @@
+# CIK lookup system
+
+Run from `/data/alpaca/cik_look_up_system`. This separate Python 3.11 tool collects
+Massive responses without changing the published Alpaca lineage or inferring new
+security ownership. It needs only the standard library and `MASSIVE_API_KEY` for
+uncached HTTP requests. Keys are sent in the Authorization header and never logged.
+
+## Dated ticker observations in SQLite
+
+```bash
+python3.11 -B observation_store.py import-run runs/<completed-run>
+python3.11 -B observation_store.py lookup BBBY
+python3.11 -B observation_store.py lookup BBBY --date 2023-05-02
+python3.11 -B observation_store.py stats
+```
+
+The offline importer consumes a completed maximum-coverage run's `summary.json`
+and `results.json`. Its database defaults to `state/cik_observations.sqlite3`;
+`--database` before the subcommand selects another file inside this trial directory.
+It makes no provider requests, opens neither response cache, and carries completed
+CIK decisions without interpreting provider records again.
+
+`observations` indexes each retained result by ticker and explicit `query_date`.
+It preserves the CIK as text, disposition, retrieval time, full provider matches,
+and original request/cache references in `result_json`. A ticker crossing response
+pages keeps all its contributing requests. Missing tickers, matches without a CIK
+and ambiguous CIKs are completed observations too. Different observations for the
+same ticker/date coexist; lookup returns them all without choosing a winner.
+
+`lineage_links` separately retains each source run, range ID, public ID and original
+range description. Identical provider observations can therefore serve multiple
+links without merging securities. These links describe the importing run's lineage;
+they do not automatically claim applicability to a changed export. A CIK identifies
+an SEC registrant and does not establish that two security classes are identical.
+
+An `imports` acknowledgement commits with the observations and links in one
+transaction. Repeating an import returns that completed acknowledgement without
+reopening source reports, hashing responses or reconstructing rows. Incomplete or
+incompatible runs are rejected; interrupted transactions leave completed peers
+intact. Source run directories are immutable after completion. This transition
+imports selected, completed ticker decisions, not every incidental provider row
+on a range page, whose pagination may not have been completed for that ticker.
+The HTTP runner and main CLI do not yet consume this independent observation store.
+
+## Maximum-coverage planner and HTTP range seeks
+
+```bash
+python3.11 -B super_batch.py --meta-export lineage_export/manifest.json --plan-only
+python3.11 -B super_batch.py --meta-export lineage_export/manifest.json
+```
+
+This runner covers the active selection and every historical range. Active
+observations use the export's latest stored session explicitly, including when all
+active tickers share that date. Historical observations retain their accepted
+three-session buffers and short-range midpoint dates.
+
+The planner evaluates every distinct date-eligibility configuration, chooses the
+date covering the most remaining distinct tickers, removes its covered ranges,
+and repeats. Ties prefer more covered ranges, then the earliest date. Interval
+endpoints represent every possible maximum-coverage choice without re-reading the
+calendar. The same metadata/configuration produces the same plan. Sorted logical
+job lots contain at most 400 tickers; they do not force separate physical calls.
+
+For each date cohort, HTTP execution starts at its first unresolved ticker and
+requests up to 1,000 provider records through its last unresolved ticker. Every
+relevant returned observation can complete work across those logical lots.
+After a page, the next request seeks to the first ticker still needed, skipping
+irrelevant alphabetical gaps. All requests include `date`, including cursor
+continuations. Missing labels strictly below an accepted ascending page frontier
+are resolved as absent; labels beyond it remain pending. When another page exists,
+the last ticker may have more records: relevant boundary fragments are carried
+through the supplied cursor and combined before a final CIK decision. An empty
+nonterminal page also follows its cursor. Rows, the next request, boundary fragments
+and the page acknowledgement commit together in the existing execution checkpoint.
+
+The objective is fewer physical API calls at 5 rpm. Maximum date coverage and
+alphabetical seeking are deterministic strategies; they are not a claimed proof
+of a global HTTP minimum. Actual page cost depends on the provider's dated ticker
+population and absent labels, which are not fully described by our lineage export.
+
+Accepted preparation can supply the new plan without replaying metadata selection
+or calendar arithmetic:
+
+```bash
+python3.11 -B super_batch.py --meta-export lineage_export/manifest.json \
+  --adopt-historical-plan plans/<completed-historical-plan>.json \
+  --adopt-active-selection runs/<completed-active-run>/selection.json --plan-only
+```
+
+For an explicitly fresh HTTP experiment, `--fresh` clears MD5 JSON responses from
+both `http_cache/` and `result_cache/`, then uses a new `runs/fresh_<timestamp>/`
+checkpoint. It preserves the export, prior plans/reports and shared rate reservation.
+Optional `--baseline-active <results.json>` and `--baseline-historical <results.json>`
+copy completed observations into that run before cache clearing. They are used only
+for comparison, never to complete new lookup work. Comparison output distinguishes
+equal dates from changed or previously unspecified dates; a CIK difference across
+different dates is not automatically an error.
+
+Resume a selected fresh run with `--resume-run runs/fresh_<timestamp>` and the same
+`--meta-export`. Do not pass `--fresh` when resuming. Each stopped or completed run
+publishes results, a summary and its available baseline comparison. Existing
+historical-only and single-batch experiment commands are described below.
+
+## Repeatable metadata-driven historical execution
+
+```bash
+python3.11 -B batch.py --meta-export lineage_export/manifest.json --plan-only
+python3.11 -B batch.py --meta-export lineage_export/manifest.json
+```
+
+`--meta-export` accepts a completed enriched metadata export's `manifest.json` or
+its adjacent `securities.jsonl.gz`. Inputs must remain within `/data/alpaca`.
+Protocols 1–4 are accepted. The planner consumes the published label ranges and
+asset snapshots; protocol 4's optional missing-session annotations do not change
+those inputs or turn the scheduled-session buffer into a reconstruction of prints.
+This runner handles historical ticker ranges; the completed active lookup remains
+separate. On a new export it derives the latest stored session from the metadata,
+selects historical ranges once, and computes their buffered session windows using
+the pinned calendar described below. It excludes only the qualifying current
+active/tradable ranges ending on that latest session, retaining their earlier names.
+
+The same export and batch size produce the same dates, sorted ticker membership,
+canonical requests and MD5 filenames. Cache contents, prior trials, current time
+and execution progress do not affect this plan. `--batch-size` defaults to 400 and
+accepts 1 through 400. Batch limits count selected distinct tickers, not all records
+returned by the provider's inclusive alphabetical range filter.
+
+`plans/` contains a single atomically installed plan handoff for each export/configuration
+selector. Reusing it checks its schema and source binding, without reopening the
+metadata gzip, calendar, source store or recomputing accepted window decisions.
+The source manifest's catalogue generation, scope and extension selection bind
+the plan. Export files are immutable producer outputs; editing their bodies in
+place is unsupported. A changed export selector selects a new plan.
+
+Completed experimental windows and historical observations can be carried forward:
+
+```bash
+python3.11 -B batch.py --meta-export lineage_export/manifest.json \
+  --adopt-plan lists/historical_buffered_400 \
+  --import-report runs/historical_10_20261128T215025.022913Z.json
+```
+
+`--adopt-plan` is a one-time transition from the completed buffered planner below.
+It carries both scheduled and previously reused windows, without repeating metadata
+classification or session arithmetic. Grouping includes every window, independently
+of completed observations. `--import-report` can repeat for applicable completed
+historical trial reports; import acknowledgements prevent rereading them on restart.
+
+Execution runs at **5 requests per minute**. It follows canonicalized Massive
+pagination URLs only while selected results remain unresolved, and rejects other
+hosts, endpoints and cursor cycles. A positive observation for an extra returned
+ticker also completes matching planned ranges whose eligible window includes the
+actual query date. Each observation retains that date, request and provider evidence;
+it is not a claim about every date in a range. Separate public identities remain
+separate records even when they share a label. Missing tickers are completed only
+when pagination has ended; missing or conflicting CIKs retain explicit dispositions.
+
+There are three durable boundaries:
+
+- `http_cache/<md5>.json` retains completed raw HTTP responses.
+- `result_cache/<md5>.json` retains each response's interpreted observations and
+  pagination decision. Reuse skips raw-response reads and parsing.
+- `runs/meta_<plan_id>/state.sqlite3` commits range observations, page progress and
+  import acknowledgements together. The same command resumes this state after an
+  interruption; completed requests, interpretations and range decisions stay completed.
+
+Each run publishes `results.json` and `summary.json` beside its database. Results
+retain original identity/range scope and actual observations. The summary separates
+completed ranges, available CIKs, misses, ambiguity and failures. Completed runs
+return their saved summary without HTTP, response parsing or output rewriting.
+An interruption before raw-response installation may require repeating that unfinished
+request. If a response or interpretation has already published, recovery consumes it.
+Output publication can recover from committed run state without repeating HTTP.
+
+Authorization errors, exhausted transient retries, incompatible saved boundaries
+and invalid response/pagination data stop execution with completed work preserved.
+Exit status is 0 for completion, 1 for failure and 130 for interruption. A successful
+HTTP lookup without a CIK is still completed work. The runner never changes the
+production lineage, prices or main CLI.
+
+## Feed from the existing CLI export
+
+```bash
+../alpaca-cli-eod export metadata --store /data/alpaca/data_pricing --output lineage_export
+python3.11 -B lookup.py feed --count 100
+python3.11 -B lookup.py run --feed feed_100.json --rpm 10
+```
+
+The exporter requires a new output directory. `feed` accepts `--manifest` and
+`--output` to select another completed export and a new feed file. All trial files
+stay in this directory. Existing feeds are never overwritten.
+
+The completed metadata export selects the records. The feed builder reads its
+named gzip JSON Lines file once, consumes published `ticker_ranges`, and chooses
+the last observed session of the latest range for each public ID. It sorts by
+ticker, date and ID, then takes 100 identities. Reused tickers retain distinct IDs
+and dates; consequently 100 identities need not mean 100 unique ticker strings.
+Every selected row also retains its full published ticker ranges.
+
+This CLI export covers all **online published histories**, including historical
+and inactive securities whose histories remain online. It does not cover every
+unresolved or offline identity. The source manifest records that scope. The lookup
+system never opens the production store, prices or lineage receipts. Returned CIKs
+are provider observations about SEC registrants, not new security assignments.
+The initial one-date sample does not establish a CIK for every earlier ticker range.
+
+## Active ticker batch
+
+```bash
+python3.11 -B lookup.py active-feed --through 2026-11-27 --count 100
+python3.11 -B lookup.py batch --feed feed_active_100.json
+```
+
+`active-feed` consumes the completed metadata export once. It selects identities
+whose coverage and matching ticker range end on `--through`, with latest matching
+Alpaca asset snapshots reporting `status: active` and `tradable: true`. Conflicting
+latest snapshots do not qualify. The session and status observation time are
+recorded separately; this is the export's observed status, not a fresh Alpaca check.
+It takes the first 100 distinct tickers alphabetically and preserves every matching
+public ID, including multiple identities sharing a label.
+
+`batch` requests the inclusive range between the smallest and largest selected
+ticker from Massive's [All Tickers endpoint](https://massive.com/docs/rest/stocks/tickers/all-tickers).
+That endpoint documents single-ticker and range filters, with up to 1,000 records
+per page. The request uses `active=true`, `market=stocks`, alphabetical ordering,
+and a 1,000-record limit. It omits both `date` and `as_of`, so Massive selects its
+most recent available date. This returns a range, which can include extra tickers.
+The report matches our selected labels and records missing labels, extras, CIKs,
+conflicting CIK candidates and whether another page exists. It makes at most one
+HTTP attempt: no retries, pagination or individual-ticker fallback.
+
+Tickers are always sorted and deduplicated before constructing a batch request.
+Query parameters have a fixed alphabetical order. Equivalent requests therefore
+have the same MD5 regardless of feed order; different selections sharing the same
+range reuse that range's response. The feed records the full selected list.
+
+## Complete lists and dated batch plans
+
+```bash
+python3.11 -B prepare.py --through 2026-11-27 \
+  --accepted-feed feed_active_100.json --output lists/2026-11-27
+```
+
+Preparation makes no HTTP requests and does not inspect the HTTP cache. It reads
+the completed export once, partitions every exported public ID, and writes:
+
+- `active.json`: all identities meeting Active / tradable Yes / last stored
+  session `--through`, with sorted distinct tickers and their selected observations.
+- `remaining.json`: every other identity, preserving its latest labels, coverage,
+  full published ticker ranges and asset observations. Remaining does not mean
+  inactive: this set can include active securities with older stored sessions,
+  nontradable securities and identities lacking qualifying status evidence.
+- `current_batches.json`: sorted groups of up to `--batch-size` distinct tickers
+  (default 100), with undated range request strings and MD5 cache filenames.
+- `dated_batches.json`: all ticker ranges outside the current selection, grouped
+  by their last stored session, then batched by sorted ticker. This includes earlier
+  names of currently active identities. Each plan retains its public ID, full range
+  endpoints and originating identity partition.
+- `summary.json`: the completion marker, source binding, counts, selected filenames
+  and limitations. Consume the lists only after this file publishes.
+
+The output directory must be new. Interrupted output without `summary.json` is not
+a completed preparation; choose a new output directory for a later attempt.
+An optional `--accepted-feed` carries an applicable completed active selection
+without repeating its snapshot selection. Its export path, catalogue generation
+and session must match. Other labels on the same public ID remain independent
+work. Using the same batch size preserves the initial 100-ticker request/cache key.
+
+Dated requests use Massive's `date=YYYY-MM-DD` and `active=true`. Current Alpaca
+status is not evidence of status on that earlier date. These are unexecuted query
+plans; empty matches do not prove inactivity. One CIK observation at a range's
+endpoint does not establish the CIK throughout that range. Shared labels retain
+all public identities, including explicit ambiguity, without assigning ownership.
+
+Counts describe first-page requests only. Provider range membership can exceed
+the selected ticker count and require pagination. Existing cache hits reduce HTTP
+work when executed; preparation does not count them. The plans do not resolve
+provider spelling differences or missing CIK fields. Preparation itself starts no HTTP work.
+
+## Buffered historical batches
+
+```bash
+python3.11 -B historical_plan.py --preparation lists/2026-11-27 \
+  --completed-report runs/historical_10_20261128T215025.022913Z.json \
+  --batch-size 400 --output lists/historical_buffered_400
+```
+
+This offline planner consumes the completed preparation's historical membership
+and the repository's pinned US market calendar JSON. It reads no source export,
+price payloads or lineage receipts and imports no internal repository modules.
+Session counts mean scheduled exchange sessions, including early-close days;
+weekends and exchange holidays do not count. It does not reconstruct a security's
+individual trading prints or halts.
+
+For a range containing at least seven sessions, eligible dates start at its fourth
+session and end at its fourth-last session. Shorter ranges use the middle session,
+choosing the later one for an even count. One-session ranges use that session;
+two-session ranges use their end session. No range is dropped for being short.
+
+The planner orders eligible windows by their end date and chooses dates shared by
+overlapping windows. It sorts distinct tickers at each chosen date and splits them
+into groups of at most 400; a one-ticker batch is valid. Every member retains its
+public ID, original range, buffered window and date-selection rule. Multiple
+identities sharing a ticker remain separate records in a shared request.
+The query date is inside every member's eligible window. Requests retain canonical
+parameter ordering and MD5 filenames. Their first pages can contain extra provider
+tickers and may need pagination; the date-grouping strategy does not promise a
+globally minimal HTTP request count.
+
+Optional completed historical reports carry their interpreted results when the
+export binding, identity/range and date apply to the new window. A completed
+no-match or missing-CIK result also remains completed work. Absent labels on a
+partial page do not establish a completed absence. No cached HTTP payload is
+reparsed and no HTTP request is made during planning.
+
+The new output directory contains `batches.json`, `reused.json` and a final
+`summary.json` completion marker. Together the planned and reused records cover
+every input range. Existing output is preserved. An interrupted directory lacking
+the completion marker is not a completed plan.
+
+## Known-ticker access experiment
+
+```bash
+python3.11 -B lookup.py known --date 2026-11-27
+python3.11 -B lookup.py run --feed feed_known_20.json --rpm 10
+python3.11 -B lookup.py probe --date 2026-11-27
+```
+
+The fixed test list contains AAPL, GOOG, DELL, MSFT, AMZN, META, NVDA, TSLA, JPM, V,
+WMT, XOM, DIS, NFLX, ORCL, IBM, INTC, AMD, CSCO and KO, sorted alphabetically. These labels only select
+test requests. They supply no ownership facts or special inference rules.
+
+`probe` requests one historical AAPL quote. Massive documents quotes as available
+on Stocks Advanced and Business plans, but not Basic, Starter or Developer.
+Successful quote access therefore demonstrates that entitlement; denial alone
+does not prove that every paid subscription expired. Reference access or absence
+of rate errors alone cannot identify the billing plan.
+
+## Cache and rate behavior
+
+The exact UTF-8 string `GET /v3/reference/tickers/BBBY?date=2023-05-02` is hashed
+with MD5 to select `http_cache/<32 lowercase hex digits>.json`. The origin is fixed
+to `https://api.massive.com` and recorded in each entry. Query order and dates are
+part of the key. MD5 is a filename index, not a security check; the stored request
+and origin must match before a cached response is accepted.
+
+Entries contain schema version, request, HTTP status, UTC retrieval time, selected
+response headers and the complete response body as text. HTTP 2xx and terminal
+4xx (including 404) are completed and cached. 401/403 authorization or plan errors,
+408/425/429 and all 5xx are not cached. Redirects are not followed or cached.
+Transport failures and incomplete body reads are not cached. A completed 200 with
+an absent CIK or malformed JSON remains a completed HTTP response and produces no
+CIK. CIKs are emitted only for a matching ticker and a valid numeric CIK string.
+
+Each completed response is atomically installed before proceeding. A rerun reads
+its cache entry, needs no API key for that entry and makes no HTTP call. There is
+no automatic expiry or refresh. Use a different explicit date for a fresh dated
+observation. Incompatible cache data stops rather than silently spending another
+request. A missing cache entry permits a new request. Interruption before cache installation may leave that request
+unfinished; only installed entries are completed handoffs.
+
+One nonblocking process lock serializes all live runs and probes. Requests are
+spaced just over six seconds apart at 10/minute. A 429 persists a fallback to
+5/minute, observes Retry-After (at least 65 seconds), and retries. Other transient
+failures receive bounded backoff. There are at most three attempts per request;
+401/403 or exhausted throttling stops the batch. Completed peers survive. Rate
+reservations and throttling state survive restart under `state/`. Cached requests
+consume no slots. Runtime feeds, caches, state and reports under `runs/` are ignored
+by Git. Reports distinguish HTTP completion, CIK availability and incomplete work.
+
+The runtime and cache/feed schemas start at 1; [change_log.json](change_log.json)
+owns runtime changes (array position is the version).
+
+## Checks and references
+
+```bash
+python3.11 -B -W error::ResourceWarning -m unittest discover -s . -p 'test_*.py' -v
+ruff check .
+ruff format --check .
+```
+
+Tests cover cached success and absence across restart, forbidden repeat reads and
+requests, MD5 keys, date separation, rate spacing, 429 cooldown and persistent
+fallback, noncached failures, redirects, CIK interpretation and reused ticker IDs.
+
+- [Existing CLI export contract](../docs/exports.md#security-metadata-companion)
+- [Repository trust-boundary review](../docs/trust-boundary-handoff.html)
+- [Massive ticker details](https://massive.com/docs/rest/stocks/tickers/ticker-overview)
+- [Massive quote access](https://massive.com/docs/rest/stocks/trades-quotes/quotes)
+- [Massive request limits](https://massive.com/knowledge-base/article/what-is-the-request-limit-for-massives-restful-apis)

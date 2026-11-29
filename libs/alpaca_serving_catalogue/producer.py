@@ -11,7 +11,13 @@ from libs.common.work_scope import accept_expansion
 
 from . import export_inputs, gap_adoption, storage, work
 from .contract import CatalogueError, policy, validate_version
-from .policy import adopt_validated_gap_suffix, adoptable_gap_records, evaluate
+from .policy import (
+    adopt_validated_available_ranges,
+    adopt_validated_gap_suffix,
+    adoptable_available_records,
+    adoptable_gap_records,
+    evaluate,
+)
 
 
 def _index(store):
@@ -178,6 +184,83 @@ def adopt_supported_gap_suffixes(store, symbols):
                 report["changes"].append(
                     {
                         "symbols": sorted(names),
+                        "references": references,
+                        "previous_decision_generation": old["decision_generation"],
+                        "securities": records,
+                    }
+                )
+    return {**report, "catalogue_generation": state["generation"]}
+
+
+@traced("serving_available_ranges_recovery")
+def adopt_available_gap_ranges(store, symbols, *, completed_absences=None):
+    """Expand selected gap-only publications using their completed history checkpoints."""
+    from alpaca_end_of_day import StandaloneReader
+
+    store = Path(store).absolute()
+    symbols = set(symbols)
+    if not symbols:
+        raise CatalogueError("available-range recovery requires explicit symbols")
+    report = {"changes": [], "skipped": [], "published_components": 0, "numerical_bars_checked": 0}
+    with operation_lock(store, exclusive=True, wait=True), lineage.writer_snapshot(store) as writer:
+        if (writer.root / ".pending.json").exists():
+            raise CatalogueError("lineage publication pending; resume its owner first")
+        controls = storage.controls(store, incomplete=True, symbols=sorted(symbols), expand_groups=True)
+        state = controls["state"]
+        entries = writer.index()["symbols"]
+        selected = {}
+        for name in sorted(symbols):
+            key = controls["members"].get(name)
+            if key is None:
+                continue
+            selection = controls["groups"][key]
+            if not selection.get("partial_gap") or name in selection.get("available_ranges_symbols", ()):
+                continue
+            if not _matches(selection, entries):
+                report["skipped"].append({"symbols": [name], "reason": "input_generation_changed"})
+                continue
+            selected.setdefault(key, set()).add(name)
+        accepted = storage.read_groups(store, selected, generation=state["generation"]) if selected else {}
+        reader = StandaloneReader(store, wait=True, cache_bytes=0)
+        for key, names in sorted(selected.items()):
+            old = accepted[key]
+            records = adoptable_available_records(
+                old,
+                completed_absences=(completed_absences or {}).get(key),
+                store=store,
+                group_key=key,
+            )
+            if not records:
+                report["skipped"].append(
+                    {"symbols": sorted(names), "reason": "no_accepted_available_checkpoint"}
+                )
+                continue
+            references = old["references"]
+            accept_expansion(store, references["lineage"], anchors=names, authority="serving_recovery")
+            with reader._open_group(
+                key, expected=references, include_unresolved=True, writer_view=writer
+            ) as group:
+                adopted = adopt_validated_available_ranges(group, old, records)
+                if adopted is None:
+                    report["skipped"].append(
+                        {"symbols": sorted(names), "reason": "no_supported_available_ranges"}
+                    )
+                    continue
+                updated, records = adopted
+                updated["metadata_evidence"] = group.metadata_evidence(updated["securities"])
+                state = storage.publish_supported_gap_ranges(
+                    store,
+                    controls["groups"][key],
+                    updated,
+                    records,
+                    state,
+                    set(references["lineage"]),
+                    marker="available_ranges_symbols",
+                )
+                report["published_components"] += 1
+                report["changes"].append(
+                    {
+                        "symbols": sorted(references["lineage"]),
                         "references": references,
                         "previous_decision_generation": old["decision_generation"],
                         "securities": records,

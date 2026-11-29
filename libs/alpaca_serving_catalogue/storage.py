@@ -113,7 +113,7 @@ def initialize(store, *, rebuild=False):
 
 
 @traced("serving_controls_read")
-def controls(store, *, incomplete=False, recover=False, old_policy=False, symbols=None):
+def controls(store, *, incomplete=False, recover=False, old_policy=False, symbols=None, expand_groups=False):
     """One compact control-plane view; no ticker files or histories."""
     validate_version()
     try:
@@ -135,7 +135,7 @@ def controls(store, *, incomplete=False, recover=False, old_policy=False, symbol
                     )
                 }
                 members = {s: key for key, group in groups.items() for s in group["references"]["lineage"]}
-                if members.keys() - set(symbols):
+                if not expand_groups and members.keys() - set(symbols):
                     raise CatalogueError("accepted-owner recovery no longer selects the complete serving group")
                 return {"state": state, "groups": groups, "members": members}
             groups = {
@@ -242,7 +242,9 @@ def publish_projection(store, key, selection, group, accepted_state, *, retain_b
     return published
 
 
-def publish_supported_gap_ranges(store, selection, group, records, state, symbols):
+def publish_supported_gap_ranges(
+    store, selection, group, records, state, symbols, *, marker="supported_gap_symbols"
+):
     """Install only newly derived public ranges while carrying their accepted history."""
     from . import export_inputs, metadata_projection
 
@@ -253,13 +255,13 @@ def publish_supported_gap_ranges(store, selection, group, records, state, symbol
     revised = {
         **selection,
         "decision_generation": token,
-        "online_identities": selection["online_identities"] + len(records),
-        "ineligible_identities": selection["ineligible_identities"] - len(records),
+        "online_identities": len(group["securities"]),
+        "ineligible_identities": sum(not item["eligible"] for item in group["decisions"]),
         "partial_gap": True,
-        "supported_gap_symbols": sorted(set(selection.get("supported_gap_symbols", ())) | symbols),
+        marker: sorted(set(selection.get(marker, ())) | symbols),
     }
     with closing(connect_sqlite(path(store), timeout=WRITE_TIMEOUT_SECONDS)) as connection, connection:
-        if _state(connection)["generation"] != state["generation"]:
+        if _state(connection, incomplete=True)["generation"] != state["generation"]:
             raise CatalogueError("catalogue changed before supported range publication")
         changed = connection.execute(
             "UPDATE groups SET decision_generation=?, selection=?, body=? WHERE group_key=? AND decision_generation=?",
@@ -275,13 +277,16 @@ def publish_supported_gap_ranges(store, selection, group, records, state, symbol
             raise CatalogueError("serving decision changed before supported range publication")
         if "metadata_evidence" in group:
             metadata_projection.install(connection, key, group, group["metadata_evidence"])
-        connection.executemany(
-            "INSERT INTO securities VALUES(?, ?, ?)",
+        written = connection.executemany(
+            "INSERT INTO securities VALUES(?, ?, ?) ON CONFLICT(public_id) DO UPDATE SET body=excluded.body "
+            "WHERE securities.group_key=excluded.group_key",
             [(record["public_id"], key, encoded(record)) for record in records],
         )
+        if written.rowcount != len(records):
+            raise CatalogueError("public identity belongs to another serving group")
         export_inputs.accept(connection, group["references"])
         export_inputs.bind(connection, key, token)
-        published = _write_state(connection, complete=True, previous=state)
+        published = _write_state(connection, complete=state["complete"], previous=state)
     from libs.alpaca_lineage_build.recovery_handoffs import serving_published
 
     serving_published(store, state["generation"], published["generation"], {key})
@@ -492,7 +497,10 @@ def commit(store, previous, groups, *, held_lineage=None):
                     "ineligible_identities": sum(not d["eligible"] for d in group["decisions"]),
                     "late_bar_repairs": _late_bar_projection((group,)),
                 }
-                if any(d.get("publication_start_after_missing_session") for d in group["decisions"]):
+                if any(
+                    d.get("publication_start_after_missing_session") or d.get("available_ranges_version")
+                    for d in group["decisions"]
+                ):
                     selection["partial_gap"] = True
                 from .offline import projection as offline_projection
 
@@ -566,6 +574,14 @@ def _validate_public_record(record):
         not first < date.fromisoformat(day) < last for day in record["coverage"]["explained_missing_sessions"]
     ):
         raise ValueError("explained session outside coverage")
+    unresolved = record["coverage"].get("unresolved_missing_sessions", [])
+    if (
+        not isinstance(unresolved, list)
+        or unresolved != sorted(set(unresolved))
+        or any(not first < date.fromisoformat(day) < last for day in unresolved)
+        or set(unresolved).intersection(record["coverage"]["explained_missing_sessions"])
+    ):
+        raise ValueError("invalid unresolved missing sessions")
     for interval in record["ticker_ranges"]:
         if (
             interval["ticker"] not in record["tickers"]
@@ -575,6 +591,8 @@ def _validate_public_record(record):
             <= record["last_session"]
         ):
             raise ValueError("invalid dated ticker projection")
+        if any(interval["first_session"] <= day <= interval["last_session"] for day in unresolved):
+            raise ValueError("ticker range includes an unresolved missing session")
     for interval in record["ticker_ownership_intervals"]:
         start = date.fromisoformat(interval["start_inclusive"]) if interval["start_inclusive"] else None
         end = date.fromisoformat(interval["end_exclusive"]) if interval["end_exclusive"] else None

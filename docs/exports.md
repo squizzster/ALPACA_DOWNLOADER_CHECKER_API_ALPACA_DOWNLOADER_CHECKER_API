@@ -39,10 +39,13 @@ Pair CSV using its `final_manifest.json` (`CSV_EXPORT_MANIFEST` above). It selec
 
 `--output` selects a new directory outside the store, default `exports/metadata/<UTC timestamp>/`. Consume the run after `manifest.json` publishes. It names the records file, protocol version, catalogue generation, selection, extensions, identity count and default adjustment views. Paired manifests reference the source manifest/report. A Bloodhound pair also carries the reported Parquet checksum. `securities.jsonl.gz` contains one UTF-8 JSON object per line, sorted by `public_id`. [Schema for both documents](../resources/security_metadata.schema.json)
 
+Protocol 4 adds optional unresolved missing-session dates to coverage. Earlier protocol records remain readable;
+consumers must accept protocol 4 before processing its new field. Empty missing-date arrays are omitted.
+
 | Record field | Meaning |
 |---|---|
 | `public_id` | Full 64-hex security identity shared with the price catalogue. Reused symbols may identify multiple securities. |
-| `coverage` | First and last approved stored sessions and session count. Optional explained gaps and adjustment views describe exceptions to the defaults. |
+| `coverage` | First and last approved stored sessions and actual session count. Optional `explained_missing_sessions` and `unresolved_missing_sessions` distinguish explained gaps from unresolved physical absences. Adjustment views describe exceptions to the defaults. |
 | `ticker_ranges` | Labels observed on the stored history. First and last sessions are inclusive. Multiple or overlapping ranges survive publication. |
 | `ticker_ownership_intervals` | Dated ticker claims with optional CUSIP, inclusive start and exclusive end. A null endpoint means unknown. |
 | `observations` | Published field/value observations for names, exchanges, asset classes and CUSIPs. Lookup time and inclusive effective dates have separate fields. Conflicting values can coexist. |

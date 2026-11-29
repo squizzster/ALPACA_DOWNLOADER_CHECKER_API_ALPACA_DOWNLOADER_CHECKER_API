@@ -302,5 +302,10 @@
     "modifications": [
       "Export version-3 metadata companions with completed historical listing assessments, observed tape changes, supported effective sessions and sampling limits for each public identity."
     ]
+  },
+  {
+    "modifications": [
+      "Expose unresolved physical absences separately from explained gaps, skip wholly missing requests without payload access, and publish metadata protocol 4 with optional unresolved missing-session dates."
+    ]
   }
 ]

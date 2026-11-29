@@ -129,7 +129,10 @@ numerical checkpoint. Observed names/exchanges/classes do not establish historic
 describe labels on stored histories; undated names remain searchable. `resolve_ticker` trims/ignores case and
 accepts a leading letter or digit followed by letters, digits, periods or hyphens, including historical numeric
 labels. FIGIs are not supplied/fabricated. Provider IDs, internal status/reasons and diagnostic paths stay hidden.
-[Eligibility](technical-contracts.md#serving-catalogue) bounds approved-session/explained-gap coverage.
+[Eligibility](technical-contracts.md#serving-catalogue) bounds approved stored observations. Coverage distinguishes
+`explained_missing_sessions` from `unresolved_missing_sessions`; an unresolved absence is never a manufactured
+price. Public ticker ranges exclude unresolved holes, so one ticker and public ID can have several disjoint
+resolutions. A history request entirely within explicitly missing dates returns empty without opening prices.
 
 Instances retain an opened catalogue snapshot without a long-lived transaction. Search/list/resolve do no ticker
 I/O. History checks the selected serving decision and lineage/pricing generations under shared locks. Changed

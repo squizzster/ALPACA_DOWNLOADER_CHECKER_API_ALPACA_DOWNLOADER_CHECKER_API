@@ -29,7 +29,7 @@ from libs.alpaca_serving_catalogue.contract import CatalogueError
 
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 
-API_VERSION = 56
+API_VERSION = 57
 API_CHANGE_LOG_PATH = _REPOSITORY_ROOT / "resources" / "alpaca_end_of_day_api_change_log.json"
 FLAT_ONLINE_CSV_COLUMNS = (
     "date",
@@ -137,6 +137,7 @@ class Security:
     ticker_ownership_intervals: tuple[TickerOwnershipInterval, ...]
     stored_session_count: int
     explained_missing_sessions: tuple[date, ...]
+    unresolved_missing_sessions: tuple[date, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-compatible public representation."""
@@ -157,6 +158,7 @@ class Security:
                 "meaning": "approved_stored_history",
                 "session_count": self.stored_session_count,
                 "explained_missing_sessions": [d.isoformat() for d in self.explained_missing_sessions],
+                "unresolved_missing_sessions": [d.isoformat() for d in self.unresolved_missing_sessions],
             },
         }
 
@@ -472,6 +474,9 @@ def _security(record):
         explained_missing_sessions=tuple(
             date.fromisoformat(d) for d in record["coverage"]["explained_missing_sessions"]
         ),
+        unresolved_missing_sessions=tuple(
+            date.fromisoformat(d) for d in record["coverage"].get("unresolved_missing_sessions", ())
+        ),
     )
 
 
@@ -592,11 +597,13 @@ class DataLibrary:
         end = min(end or security.last_session, security.last_session)
         if start > end:
             return {adjustment: {"bars": []} for adjustment in adjustments}
-        from ._online_price_spans import assemble, spans
+        from ._online_price_spans import assemble, entirely_missing, spans
 
         excluded = self._records[security.public_id]["public"].get("price_exclusions", ())
         visible = list(spans(start, end, excluded)) if excluded else [(start, end)]
-        if not visible:
+        if not visible or all(
+            entirely_missing(first, last, security.unresolved_missing_sessions) for first, last in visible
+        ):
             return {adjustment: {"bars": [], "bar_count": 0} for adjustment in adjustments}
         key = self._records[security.public_id]["group_key"]
         expected = self._groups[key]

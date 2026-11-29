@@ -739,8 +739,8 @@ def _install(root: Path, journal: dict, *, compare=True, policy_accepted=False) 
 
 
 def _validate_journal_policy(journal: dict) -> None:
-    """Require one frozen policy provenance across a transaction and its outputs."""
-    from .correlation_policy_contract import valid_policy_provenance
+    """Require each frozen output's applicable producer provenance."""
+    from .correlation_policy_contract import valid_policy_provenance, valid_sha256
 
     if journal.get("historical_listing_publication") == 1:
         from .historical_listing_publication import validate_journal
@@ -775,9 +775,42 @@ def _validate_journal_policy(journal: dict) -> None:
         or not valid_policy_provenance(policy)
     ):
         raise LineageError("lineage transaction has no frozen policy provenance")
+    updates = journal.get("index_updates", {})
+    policies = dict.fromkeys(updates, policy)
+    mixed = journal.get("prepared_policy_provenance")
+    if mixed is not None:
+        borrowed = mixed.get("borrowed_sources") if isinstance(mixed, dict) else None
+        if (
+            not isinstance(mixed, dict)
+            or type(mixed.get("version")) is not int
+            or mixed["version"] != 1
+            or not valid_sha256(mixed.get("operation_id"))
+            or not isinstance(borrowed, dict)
+            or not borrowed
+            or not borrowed.keys() < updates.keys()
+            or mixed.get("changed_sources") != sorted(updates.keys() - borrowed.keys())
+        ):
+            raise LineageError("lineage transaction has invalid borrowed policy scope")
+        for name, item in borrowed.items():
+            if (
+                not isinstance(item, dict)
+                or not valid_sha256(item.get("receipt_generation"))
+                or not valid_sha256(item.get("source_generation"))
+                or item["source_generation"] != journal.get("sources", {}).get(name)
+                or item["source_generation"] != updates[name].get("source_sha256")
+                or not valid_policy_provenance(item.get("correlation_policy"))
+            ):
+                raise LineageError("lineage transaction has invalid borrowed source provenance")
+            policies[name] = item["correlation_policy"]
+        if any(
+            entry.get("projection", {}).get("retained_recovery")
+            != {"version": 1, "operation_id": mixed["operation_id"]}
+            for entry in updates.values()
+        ):
+            raise LineageError("lineage transaction has inconsistent prepared completion scope")
     if any(
-        not isinstance(entry, dict) or entry.get("correlation_policy") != policy
-        for entry in journal.get("index_updates", {}).values()
+        not isinstance(entry, dict) or entry.get("correlation_policy") != policies[name]
+        for name, entry in updates.items()
     ):
         raise LineageError("lineage transaction index policy provenance is inconsistent")
     receipt_documents = [
@@ -786,10 +819,71 @@ def _validate_journal_policy(journal: dict) -> None:
         if relative.endswith("/lineage.manifest.json")
     ]
     if any(
-        not isinstance(receipt, dict) or receipt.get("correlation_policy") != policy
+        not isinstance(receipt, dict)
+        or mixed is not None
+        and receipt.get("symbol") not in policies
+        or receipt.get("correlation_policy") != (policies[receipt["symbol"]] if mixed is not None else policy)
         for receipt in receipt_documents
     ):
         raise LineageError("lineage transaction receipt policy provenance is inconsistent")
+
+
+def _prepared_policy_scope(store, index, receipts, boundaries, previous, selection):
+    """Select mixed provenance only from the accepted prepared-publication owner."""
+    from .prepared_recovery import PreparedCandidate
+    from .retained_recovery import RecoverySelection
+
+    if (
+        not isinstance(selection, RecoverySelection)
+        or selection.store != Path(store).absolute()
+        or not isinstance(selection.prepared, PreparedCandidate)
+        or len(selection.groups) != 1
+        or previous is not selection.prepared.previous
+    ):
+        raise LineageError("mixed policy publication requires its accepted prepared selection")
+    prepared, group = selection.prepared, selection.groups[0]
+    borrowed = set(prepared.unchanged_sources)
+    if (
+        not borrowed
+        or not borrowed < receipts.keys()
+        or receipts.keys() != group.receipts.keys()
+        or selection.policy_sha256 != prepared.policy.get("semantic_sha256")
+    ):
+        raise LineageError("prepared policy publication has different selected members")
+    changed = receipts.keys() - borrowed
+    if any(receipts[name].get("correlation_policy") != prepared.policy for name in changed):
+        raise LineageError("prepared output has a different current policy")
+    # The prepared owner lends its constructed bookkeeping wrapper by identity.
+    # Its unchanged peer decisions remain closed; no deep semantic comparison
+    # of accepted evidence, assignments or numerical choices belongs here.
+    for name in borrowed:
+        receipt, old = receipts[name], previous[name]
+        entry = index["symbols"].get(name, {})
+        if (
+            entry.get("sha256") != group.receipts[name]
+            or entry.get("source_sha256") != group.pricing[name]
+            or entry.get("correlation_policy") != old.get("correlation_policy")
+            or receipt.get("source_sha256") != group.pricing[name]
+            or receipt.get("input_sources") != group.pricing
+            or receipt.get("retained_recovery") != group.completion()
+            or boundaries.get(name)
+            or receipt is not prepared.receipts[name]
+            or receipt.get("correlation_policy") != old.get("correlation_policy")
+        ):
+            raise LineageError(f"{name}: borrowed policy publication changed its accepted peer")
+    return prepared.policy, {
+        "version": 1,
+        "operation_id": group.operation_id,
+        "changed_sources": sorted(changed),
+        "borrowed_sources": {
+            name: {
+                "receipt_generation": group.receipts[name],
+                "source_generation": group.pricing[name],
+                "correlation_policy": previous[name]["correlation_policy"],
+            }
+            for name in sorted(borrowed)
+        },
+    }
 
 
 def _recovery_inputs(store, journal):
@@ -936,6 +1030,7 @@ def publish(
     expanded_prefixes=(),
     completed_overlap=None,
     completed_occupation=None,
+    prepared_selection=None,
 ) -> None:
     if application_inventory_recovery:
         raise LineageError(
@@ -1101,11 +1196,17 @@ def publish(
         or any(receipt != previous.get(symbol) for symbol, receipt in receipts.items())
     ):
         raise LineageError("projection migration requires unchanged selected receipts and no upstream work")
-    frozen_policy = next(iter(receipts.values())).get("correlation_policy")
-    if not isinstance(frozen_policy, dict) or any(
-        receipt.get("correlation_policy") != frozen_policy for receipt in receipts.values()
-    ):
-        raise LineageError("lineage publication receipts have inconsistent policy provenance")
+    prepared_policy = None
+    if prepared_selection is not None:
+        frozen_policy, prepared_policy = _prepared_policy_scope(
+            store, index, receipts, boundaries, previous, prepared_selection
+        )
+    else:
+        frozen_policy = next(iter(receipts.values())).get("correlation_policy")
+        if not isinstance(frozen_policy, dict) or any(
+            receipt.get("correlation_policy") != frozen_policy for receipt in receipts.values()
+        ):
+            raise LineageError("lineage publication receipts have inconsistent policy provenance")
     from . import occupation_storage
 
     documents, retire = {}, []
@@ -1281,6 +1382,7 @@ def publish(
         "boundary": "alpaca_lineage_transaction",
         **overlap_marker,
         "correlation_policy": frozen_policy,
+        **({"prepared_policy_provenance": prepared_policy} if prepared_policy is not None else {}),
         "documents": documents,
         "retire": retire,
         "index_updates": updated,

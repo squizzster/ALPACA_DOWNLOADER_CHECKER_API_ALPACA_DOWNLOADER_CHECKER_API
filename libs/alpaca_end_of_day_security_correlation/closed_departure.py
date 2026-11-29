@@ -25,6 +25,8 @@ from .name_change import (
 )
 from .observed_current_session import observed_session
 from .resumed_current_source import resumed_start
+from .split_source_candidate import NAME as EXPLICIT_SPLIT_SOURCE_METHOD
+from .split_source_candidate import IndependentPeerSplitBounds
 from .stock_merger_occupation import DEPARTURE_NAME
 from .terminal_episode import (
     has_informative_trading,
@@ -106,6 +108,13 @@ class DatedCurrentAnchorOwnership(BoundedSourceOwnership):
     method = DATED_CURRENT_ANCHOR_METHOD
     cusip: str
     anchor_action_id: str
+
+
+@dataclass(frozen=True)
+class IndependentPeerSplitOwnership(DatedCurrentAnchorOwnership):
+    # The accepted version-4 envelope already carries the complete dated scope.
+    # The candidate changes its acquisition reason, not continuation semantics.
+    method = EXPLICIT_SPLIT_SOURCE_METHOD
 
 
 @dataclass(frozen=True)
@@ -528,6 +537,7 @@ def assess_current_source(
     allow_resumed_current_source=False,
     allow_dated_current_anchor=False,
     allow_observed_current_session=False,
+    independent_split_peers=False,
     selected_sources=None,
 ):
     """Certify exact observed rows, without dating a new security's birth.
@@ -595,9 +605,15 @@ def assess_current_source(
             informative,
             evidence_issues,
             complete_sources,
+            independent_split_peers=independent_split_peers,
         )
         if bounds is not None:
-            return DatedCurrentAnchorOwnership(symbol, asset["id"], *bounds)
+            proof = (
+                IndependentPeerSplitOwnership
+                if isinstance(bounds, IndependentPeerSplitBounds)
+                else DatedCurrentAnchorOwnership
+            )
+            return proof(symbol, asset["id"], *bounds)
     if evidence_issues:
         return latest_observed()
     singleton = (

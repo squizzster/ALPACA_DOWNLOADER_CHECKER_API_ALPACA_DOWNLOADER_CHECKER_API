@@ -61,7 +61,11 @@ from libs.alpaca_end_of_day_security_correlation.row_correlation import Correlat
 from libs.alpaca_end_of_day_security_correlation.same_ticker_distribution import (
     CORRELATION_VERSION as SAME_TICKER_DISTRIBUTION_VERSION,
 )
+from libs.alpaca_end_of_day_security_correlation.split_predecessor_candidate import (
+    NAME as SPLIT_PREDECESSOR_RULE,
+)
 from libs.alpaca_end_of_day_security_correlation.split_rename_ownership import VERSION as SPLIT_RENAME_VERSION
+from libs.alpaca_end_of_day_security_correlation.split_source_candidate import NAME as EXPLICIT_SPLIT_SOURCE_RULE
 from libs.alpaca_end_of_day_security_correlation.stock_merger_occupation import (
     CORRELATION_VERSION as CROSS_LABEL_STOCK_MERGER_VERSION,
 )
@@ -72,6 +76,7 @@ from libs.alpaca_end_of_day_security_correlation.terminal_episode import (
     ACTION_ANCHORED_VACANT_TICKER_BRIDGE_CORRELATION_VERSION,
     VACANT_TICKER_BRIDGE_CORRELATION_VERSION,
 )
+from libs.alpaca_end_of_day_security_correlation.unit_origin_episode import NAME as UNIT_EPISODE_RULE
 from libs.alpaca_lineage_build.occupancy import (
     may_have_action_anchored_current_suffix,
     reconcile_duplicate_foreign_occupancy,
@@ -283,6 +288,9 @@ def _correlation_cache(policy) -> CorrelationCache:
         split_continuity=policy.implementation_correlation_version >= SPLIT_CONTINUITY_VERSION,
         resumed_current_sources=policy.implementation_correlation_version >= RESUMED_CURRENT_SOURCE_VERSION,
         dated_current_anchor_sources=policy.implementation_correlation_version >= DATED_CURRENT_ANCHOR_VERSION,
+        independent_split_peers=any(rule.name == EXPLICIT_SPLIT_SOURCE_RULE for rule in policy.row_rules),
+        bounded_split_predecessors=any(rule.name == SPLIT_PREDECESSOR_RULE for rule in policy.row_rules),
+        unit_origin_episodes=any(rule.name == UNIT_EPISODE_RULE for rule in policy.row_rules),
         observed_current_sessions=policy.implementation_correlation_version >= OBSERVED_CURRENT_SESSION_VERSION,
         cross_label_stock_merger_occupation=(
             policy.implementation_correlation_version >= CROSS_LABEL_STOCK_MERGER_VERSION

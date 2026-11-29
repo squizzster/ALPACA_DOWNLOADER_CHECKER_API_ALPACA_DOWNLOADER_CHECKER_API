@@ -193,6 +193,8 @@ def _record(data, public_id, selected, enrichments, extensions):
     }
     if gaps := public["coverage"]["explained_missing_sessions"]:
         coverage["explained_missing_sessions"] = gaps
+    if gaps := public["coverage"].get("unresolved_missing_sessions"):
+        coverage["unresolved_missing_sessions"] = gaps
     if tuple(public["adjustments"]) != ADJUSTMENTS:
         coverage["adjustments"] = public["adjustments"]
     record = {"public_id": public_id, "coverage": coverage}
@@ -221,7 +223,7 @@ def write(
             scope[field] = os.path.relpath(scope[field], output)
     manifest = {
         "schema": "alpaca.security_metadata",
-        "version": 3,
+        "version": 4,
         "catalogue_generation": selected.catalogue_generation,
         "records_file": RECORDS_FILE,
         "identity_count": len(selected.public_ids),

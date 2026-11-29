@@ -1067,19 +1067,27 @@ applicable selections on both sides, assessing only new sessions in all eight vi
 from missing list, retaining remaining gaps and dated label bounds. An additional choice on an already accepted
 date requires its owning reconciliation. Catalogue commits coverage, labels and eligibility together.
 
-Earlier assignments exposing a gap before a published recent range preserve that range if ownership, numerical
-approval and other eligibility still apply. Public range begins at first supported session after latest
-unresolved gap or applicable ownership/price restriction. Private checkpoint keeps earlier assignments and exact
-gaps. An active ID may gain its first public range if exact own-label lookup agrees with final selected session
-in all eight views and the entire run after the earlier unresolved gap passes ownership/numerical checks. Retain
-exact unresolved dates and source-presence facts. Explicit selected gap-only recovery consumes completed
-date/numerical checkpoint under identical lineage/pricing generations to project range/metadata without price
-reads, repeated checks or peer changes. For a clean unmarked gap-only checkpoint, assemble/publish dates once
-from its exact accepted market bounds and missing sessions.
+An active ID whose exact own-label endpoint agrees in all eight views may publish its accepted observations
+on both sides of a physically absent session. This requires a clean numerical assessment, no price-basis
+restriction and no contributing-source observations in the unresolved gaps. Completed source-choice partitions
+can establish this absence even when a different security in the group has rows on that date. An overlapping
+unassigned or adjusted-only contributor run remains inconclusive. The version-1 available-ranges decision keeps
+the exact missing dates unresolved. Public `coverage.unresolved_missing_sessions` identifies the holes and
+public ticker ranges split around them; the stored-session count still counts actual observations. Ownership
+cutoffs remain independent. Private dates, assignments, numerical outcomes and source-presence facts remain
+complete. Unmarked legacy dates can be assembled once from the accepted clean calendar bounds and missing list.
+
+When source observations exist in a gap or the current endpoint is unsupported, the existing conservative
+suffix/withholding rules remain applicable. Earlier assignments exposing a gap before an accepted recent
+range preserve that range while its evidence remains applicable. Existing policy-9 suffix publications stay
+readable; the additive available-ranges feature does not invalidate other accepted decisions.
+Explicit selected adoption consumes an exactly bound completed checkpoint and selected metadata to publish
+the new public projection without opening prices, replaying numerical checks or changing ownership. A changed
+input generation selects ordinary owning maintenance. Legacy gap-only suffix recovery remains available.
 
 The compact late-bar selector schedules contributing raw-absent source dates even for online IDs. On returned
 bar pricing publishes complete selected bundle. Serving binds insertion positions to generation/current dated
-ownership and retains unchanged rows. Closed gaps can extend same ID's public range backward.
+ownership and retains unchanged rows. Closed gaps remove their unresolved date and can join public label ranges.
 Unassigned/conflicting bars cannot establish that ID's missing session.
 
 For a one-session ticker-change gap, developers can query raw SIP daily bars for both dated labels. Compare

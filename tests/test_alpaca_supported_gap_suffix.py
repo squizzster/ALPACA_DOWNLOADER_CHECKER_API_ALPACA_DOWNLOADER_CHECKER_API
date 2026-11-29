@@ -23,23 +23,27 @@ class SupportedGapSuffixTests(NativeCase):
     def previous_gap_policy(self, group, *args, **kwargs):
         return policy.evaluate(group, *args, **kwargs, supported_gap_suffix=False)
 
-    def test_first_publication_exposes_only_the_current_supported_range(self):
+    def test_first_publication_exposes_observations_on_both_sides_of_absence(self):
         day, later = self.setup_gap()
         data = self.bootstrap()
-        (recent,) = data.resolve_ticker("RECENT")
+        early, recent = data.resolve_ticker("RECENT")
+        self.assertEqual(early.public_id, recent.public_id)
+        self.assertEqual(early.first_session.isoformat(), self.bars[0]["t"][:10])
         self.assertEqual(recent.first_session.isoformat(), later)
-        self.assertEqual(data.get_security(recent.public_id).stored_session_count, len(self.bars) - 3)
+        self.assertEqual(data.get_security(recent.public_id).stored_session_count, len(self.bars) - 1)
         group = self.catalogue_groups("RECENT")["RECENT"]
         decision = group["decisions"][0]
-        self.assertEqual(decision["publication_start_after_missing_session"], day)
-        self.assertEqual(decision["supported_gap_suffix_version"], 1)
+        self.assertEqual(decision["unresolved_missing_sessions"], [day])
+        self.assertEqual(decision["available_ranges_version"], 1)
+        self.assertNotIn("publication_start_after_missing_session", decision)
         self.assertEqual(group["history_validation"]["prefix_records"][0]["missing_sessions"], [day])
         selected = storage.select_late_bar_repairs(self.store, storage.controls(self.store))
         self.assertEqual(selected["sources"]["RECENT"]["sessions"], [day])
         data = DataLibrary(store=self.store)
         self.assertFalse(data.resolve_ticker("RECENT", on=day))
         self.assertEqual(
-            {view.bars[0].session.isoformat() for view in data.get_histories(recent.public_id).values()}, {later}
+            {view.bars[0].session.isoformat() for view in data.get_histories(recent.public_id).values()},
+            {self.bars[0]["t"][:10]},
         )
 
     def test_exact_checkpoint_adoption_carries_prior_outcomes_through_a_retry(self):

@@ -428,6 +428,23 @@ def build_security_correlation_report(
         informative=closed_history_evidence,
         evidence_issues=evidence_issues,
     )
+    split_predecessor_interval = cache.split_predecessor_interval(
+        symbol,
+        supplied_lineage,
+        uuid_lineage_edges,
+        authenticated_work_items,
+        session_consensus,
+        current_source_ownership,
+        complete=complete_source,
+        issues=evidence_issues,
+    )
+    unit_episode = cache.unit_origin_episode(
+        symbol,
+        supplied_lineage,
+        authenticated_work_items,
+        session_consensus,
+        complete=complete_source,
+    )
     sourced_rename_ownership = cache.rename_source(
         symbol,
         supplied_lineage,
@@ -538,6 +555,8 @@ def build_security_correlation_report(
                 row_rules=row_correlation_rules,
                 established_segments=established,
                 current_source_ownership=current_source_ownership,
+                split_predecessor_interval=split_predecessor_interval,
+                unit_episode=unit_episode,
                 sourced_rename_histories=(*cache._rename_histories.get(symbol, ()), *common_histories),
                 sourced_rename_mapping=cache._rename_mappings.get(symbol),
             )

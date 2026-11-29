@@ -51,6 +51,7 @@ def validate_history_validation(group):
         for item in group["decisions"]
         if "publication_start_after_missing_session" in item
     }
+    available = {item["public_id"]: item for item in group["decisions"] if "available_ranges_version" in item}
     limited_ranges = (
         {
             item["public_id"]: item["first_session"]
@@ -140,6 +141,20 @@ def validate_history_validation(group):
                 or cutoff >= limited_ranges[public_id]
             ):
                 raise ValueError("invalid published coverage after missing session")
+        if public_id in available:
+            item = available[public_id]
+            unresolved = sorted(set(missing).difference(item["explained_missing_sessions"]))
+            if (
+                type(item["available_ranges_version"]) is not int
+                or item["available_ranges_version"] != 1
+                or not item["eligible"]
+                or public_id in limited
+                or not unresolved
+                or item.get("unresolved_missing_sessions") != unresolved
+                or item.get("absent_missing_sessions") != unresolved
+                or dates is None
+            ):
+                raise ValueError("invalid available-observation coverage")
         seen.add(public_id)
         coverage = completed["identities"][public_id]
         if set(coverage) != set(ADJUSTMENTS):
@@ -157,6 +172,8 @@ def validate_history_validation(group):
                 raise ValueError("invalid legacy source coverage order")
     if limited.keys() - seen:
         raise ValueError("published gap suffix lacks its completed history")
+    if available.keys() - seen:
+        raise ValueError("available observations lack their completed history")
 
 
 def _identity_prefix(runs, count, public_id):
@@ -225,6 +242,7 @@ def select_prefixes(group, previous, inputs, offsets, *, rebuild_projection=Fals
                 prefix["previous_publication"] = prior_group["decision_generation"]
                 prefixes[record["public_id"]] = prefix
     from .equal_partitions import select as equal_partition_prefixes
+    from .retained_suffix import select as retained_suffix_prefixes
     from .source_revision import select_revisions
 
     # Numerical and membership handoffs for original source rows cannot lend
@@ -235,6 +253,7 @@ def select_prefixes(group, previous, inputs, offsets, *, rebuild_projection=Fals
         _dated_market_prefixes,
         equal_partition_prefixes,
         _relabelled_whole_donors,
+        retained_suffix_prefixes,
     ):
         more = selector(group, previous, inputs, offsets, skipped)
         prefixes.update(more)

@@ -272,7 +272,7 @@ class ReportBindingCompatibilityTests(TestCase):
         frozen = load_policy(DEFAULT_POLICY.with_name("alpaca_security_correlation_v104_legacy_policy.yaml"))
         current = load_policy(DEFAULT_POLICY)
         self.assertEqual(RETAINED_V104_SEMANTIC_SHA256, frozen.semantic_sha256)
-        self.assertEqual(frozen.row_rules, current.row_rules)
+        self.assertEqual(frozen.row_rules, compiler.schema_four_row_rules(104))
         self.assertEqual(frozen.dated_labels, current.dated_labels)
         self.assertEqual(frozen.membership_refinement, current.membership_refinement)
         for policy, closed_successor_bridge in ((frozen, False), (current, True)):
@@ -302,7 +302,7 @@ class ReportBindingCompatibilityTests(TestCase):
         frozen = load_policy(DEFAULT_POLICY.with_name("alpaca_security_correlation_v105_legacy_policy.yaml"))
         current = load_policy(DEFAULT_POLICY)
         self.assertEqual(frozen.semantic_sha256, RETAINED_V105_SEMANTIC_SHA256)
-        self.assertEqual(frozen.row_rules, current.row_rules)
+        self.assertEqual(frozen.row_rules, compiler.schema_four_row_rules(105))
         self.assertEqual(frozen.ownership_rules, current.ownership_rules)
         self.assertEqual(frozen.dated_labels, current.dated_labels)
         self.assertEqual(frozen.membership_refinement, current.membership_refinement)

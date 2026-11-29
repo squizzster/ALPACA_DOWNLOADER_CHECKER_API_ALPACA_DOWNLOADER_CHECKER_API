@@ -1,6 +1,19 @@
 """Assemble only the portions of online history selected by the serving producer."""
 
+from bisect import bisect_left, bisect_right
 from datetime import date, timedelta
+
+
+def entirely_missing(first, last, missing):
+    """Use completed absence metadata to avoid assembling an empty session window.
+
+    Missing sessions do not partition a mixed history: physical absence already
+    omits those rows. Only an explicit absence for every requested calendar date
+    can short-circuit a read; consumers do not recalculate the session calendar.
+    """
+    if not missing:
+        return False
+    return bisect_right(missing, last) - bisect_left(missing, first) == (last - first).days + 1
 
 
 def spans(first, last, exclusions):

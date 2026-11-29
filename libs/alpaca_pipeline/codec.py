@@ -58,11 +58,14 @@ class HandoffError(ValueError):
 @lru_cache(maxsize=1)
 def _rules():
     from libs.alpaca_end_of_day_security_correlation.ownership_interval_rules import OWNERSHIP_INTERVAL_RULES
-    from libs.alpaca_end_of_day_security_correlation.row_correlation import ROW_CORRELATION_RULES
+    from libs.alpaca_end_of_day_security_correlation.row_correlation import (
+        CANDIDATE_ROW_CORRELATION_RULES,
+        ROW_CORRELATION_RULES,
+    )
 
     return {
         type(rule).__name__ + ":" + rule.name: rule
-        for rule in (*OWNERSHIP_INTERVAL_RULES, *ROW_CORRELATION_RULES)
+        for rule in (*OWNERSHIP_INTERVAL_RULES, *ROW_CORRELATION_RULES, *CANDIDATE_ROW_CORRELATION_RULES)
     }
 
 

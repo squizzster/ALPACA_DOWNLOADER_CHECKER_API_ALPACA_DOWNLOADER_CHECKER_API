@@ -79,5 +79,10 @@
     "modifications": [
       "Carry generation-bound source membership intervals through the standalone stage transport when a provider UUID spans multiple accepted public identities."
     ]
+  },
+  {
+    "modifications": [
+      "Transport all registered generic row rules selected by the canonical policy without recompilation or accepting caller-authored executables."
+    ]
   }
 ]

@@ -406,12 +406,33 @@ class IncrementalServingTests(NativeCase):
                 self.assertEqual(
                     {tuple(call.args[0]["tickers"]) for call in checks.call_args_list}, {("OTHER",)}
                 )
-                current = self.catalogue_groups("GAP")["GAP"]["history_validation"]
+                current_group = self.catalogue_groups("GAP")["GAP"]
+                current = current_group["history_validation"]
                 retained = next(row for row in current["prefix_records"] if row["public_id"] == public_id)
                 self.assertEqual(retained["source_sessions_in_gaps"], [missing_day] if filled else [])
                 selected = storage.select_late_bar_repairs(self.store, storage.controls(self.store))
                 self.assertEqual(selected["sources"]["GAP"]["sessions"], [missing_day])
-                self.assert_full_agreement("GAP")
+                if filled:
+                    # The retained decision already proved GAP's all-view absence.
+                    # Fresh coarse runs lack that earlier fact after a peer gains
+                    # a row; their conservative public suffix is not an oracle
+                    # for discarding the applicable completed absence handoff.
+                    with StandaloneReader(self.store)._open_group("GAP", include_unresolved=True) as group:
+                        fresh = policy.evaluate(group)
+                    published = next(
+                        item for item in current_group["securities"] if item["public_id"] == public_id
+                    )
+                    conservative = next(item for item in fresh["securities"] if item["public_id"] == public_id)
+                    self.assertEqual(published["first_session"], with_gap[0]["t"][:10])
+                    self.assertGreater(conservative["first_session"], missing_day)
+                    self.assertEqual(published["coverage"]["unresolved_missing_sessions"], [missing_day])
+                    history = DataLibrary(store=self.store).get_history(public_id)
+                    self.assertEqual(
+                        [(bar.session.isoformat(), str(bar.close)) for bar in history.bars],
+                        [(bar["t"][:10], str(bar["c"])) for bar in with_gap],
+                    )
+                else:
+                    self.assert_full_agreement("GAP")
 
     def test_daily_append_checks_only_new_rows_without_opening_closed_payloads(self):
         self.add_symbol("LONG", valid_bars("2020-01-02", "2026-10-14"))
@@ -527,7 +548,8 @@ class IncrementalServingTests(NativeCase):
             self.assertEqual(result["full_history_evaluations"], 0)
             decision = self.catalogue_groups(symbol)[symbol]["decisions"][0]
             if symbol == "GAP":
-                self.assertEqual(decision["publication_start_after_missing_session"], "2026-10-14")
+                self.assertEqual(decision["unresolved_missing_sessions"], ["2026-10-14"])
+                self.assertNotIn("publication_start_after_missing_session", decision)
                 self.assertTrue(decision["eligible"])
             else:
                 self.assertIn("volume_domain", decision["reasons"])

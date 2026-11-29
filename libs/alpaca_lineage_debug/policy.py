@@ -18,6 +18,7 @@ from libs.alpaca_end_of_day_security_correlation import (
     terminal_fallback,
 )
 from libs.alpaca_end_of_day_security_correlation.component_refinement import NAME as REFINEMENT_NAME
+from libs.alpaca_end_of_day_security_correlation.row_correlation import CANDIDATE_ROW_CORRELATION_RULES
 from libs.alpaca_lineage_build import correlation_policy as compiler
 from libs.alpaca_lineage_build import observations, transform
 from libs.alpaca_lineage_build.ruleset import accept_components
@@ -180,7 +181,9 @@ def _compile_research_document(path, raw, document):
     target = normalized["execution"]["established_fixed_point"]
     target["ownership_rules"] = [rule.name for rule in compiler.OWNERSHIP_INTERVAL_RULES[:3]]
     target["row_rules"] = [
-        rule.name for rule in compiler.ROW_CORRELATION_RULES if rule.name != compiler.MANDATORY_ROW_DEFAULT
+        rule.name
+        for rule in compiler.schema_four_row_rules(normalized["implementation"]["correlation_version"])
+        if rule.name != compiler.MANDATORY_ROW_DEFAULT
     ]
     base = compiler._compile_schema_four(normalized, raw=raw, path=path)
     if (base.implementation_correlation_version, base.implementation_lineage_version) != (
@@ -193,7 +196,11 @@ def _compile_research_document(path, raw, document):
     )
     row_rules = compiler._resolve_rules(
         rows,
-        {rule.name: rule for rule in base.row_rules if rule.name != compiler.MANDATORY_ROW_DEFAULT},
+        {
+            rule.name: rule
+            for rule in (*base.row_rules, *CANDIDATE_ROW_CORRELATION_RULES)
+            if rule.name != compiler.MANDATORY_ROW_DEFAULT
+        },
         "row_rules",
     )
     semantic = {

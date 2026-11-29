@@ -1,0 +1,10 @@
+/lineage_export/
+/http_cache/
+/state/
+/runs/
+/feed*.json
+/.run.lock
+/test_tmp/
+/lists/
+/plans/
+/result_cache/

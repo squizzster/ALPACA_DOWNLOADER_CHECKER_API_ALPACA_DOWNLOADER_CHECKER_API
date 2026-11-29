@@ -5,7 +5,7 @@ policy:
   policy_version: 1.0.0
   policy_role: production
   implementation:
-    correlation_version: 107
+    correlation_version: 108
     lineage_version: 37
   execution:
     established_fixed_point:
@@ -27,6 +27,9 @@ policy:
       - exact_independently_resolved_predecessor_prefix
       - latest_dated_ownership_interval_overlapping_claims
       - requested_symbol_dated_uuid_interval
+      - bounded_explicit_split_source
+      - bounded_explicit_split_predecessor
+      - unit_component_current_episode_after_prolonged_carry
       - unique_uuid_candidate_with_warnings
       - bounded_retired_name_change_continuation
       row_default: unresolved_uuid_candidates

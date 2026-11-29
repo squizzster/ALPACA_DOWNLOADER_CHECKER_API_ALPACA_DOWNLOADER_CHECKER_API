@@ -230,6 +230,21 @@ Research chronology supplies an external expected result for rule design/evaluat
 assertions, event supplements and per-ticker applications. Registered generic rules and parameters must reach the
 same result for future matching evidence using retained provider observations and applicable completed decisions.
 
+The canonical policy includes `bounded_explicit_split_source`, which allows a separately identified spin-off
+recipient alongside the parent's bounded current source. `bounded_explicit_split_predecessor` uses the
+predecessor's positive own-CUSIP actions and accepted split endpoints to assess only its preceding trading
+episode. It creates a separate predecessor interval rather than extending the current UUID's claim backward.
+`unit_component_current_episode_after_prolonged_carry` separates a current trading episode when its start
+coincides with a native unit separation after a prolonged inactive price carry. The event alone does not
+establish the security's birth or identify the earlier traded owner. Competing occupants, unexplained structural
+transitions and unsupported trading episodes remain unresolved. Completed non-observation dispositions retain
+precedence. These generic rules run through the same evaluator in ordinary production and selected research;
+the frozen v107 policy remains available for unchanged-control comparisons.
+
+Applicable completed assignments retain their original provenance. Promoting a generic rule does not authorize
+replaying the universe or installing a researched conclusion. Selected corrections require complete saved
+producer outputs and their exact input bindings; report examples cannot substitute for a missing decision.
+
 Compare plausible connections with leaving history ownerless. Publish the reasonably supported most likely owner
 even without certainty or a particular certificate. If no connection is reasonably supported, record the unresolved
 disposition, limits and competing interpretations, withhold ownerless history from consumers and acknowledge

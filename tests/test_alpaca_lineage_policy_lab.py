@@ -64,6 +64,7 @@ from libs.alpaca_lineage_policy_lab.audit import (
     audit,
 )
 from libs.alpaca_lineage_policy_lab.comparison import (
+    _compare_loaded_group,
     _difference,
     _load_group,
     _migration_preserved_rule_order_provenance,
@@ -2880,7 +2881,7 @@ class PolicyComparisonTests(TestCase):
 
     def test_retained_baseline_requires_exact_policy_and_version_envelope(self):
         current = versions()
-        for correlation in range(82, 92):
+        for correlation in (*range(82, 92), 107):
             policy = load_policy(
                 ROOT / f"resources/alpaca_security_correlation_v{correlation}_legacy_policy.yaml"
             )
@@ -2892,6 +2893,7 @@ class PolicyComparisonTests(TestCase):
             {"lineage": 37.0},
             {"correlation": 81},
             {"correlation": 91.0},
+            {"correlation": current["correlation"] + 1},
             {"correlation_policy_sha256": current["correlation_policy_sha256"]},
             {"calendar_sha256": "0" * 64},
             {"identity_report": current["identity_report"] + 1},
@@ -3110,8 +3112,18 @@ class PolicyComparisonTests(TestCase):
             return {"AAA": report}
 
         candidate_receipt = {**receipt, "boundary": "candidate"}
+        candidate_boundaries = {"candidate": "in-memory"}
+        completed = {}
+
+        def retain_completed(*args, **kwargs):
+            return _compare_loaded_group(*args, **kwargs, completed=completed)
+
         with (
             patch("libs.alpaca_lineage_policy_lab.comparison._load_group", side_effect=loaded),
+            patch(
+                "libs.alpaca_lineage_policy_lab.comparison._compare_loaded_group",
+                side_effect=retain_completed,
+            ),
             patch(
                 "libs.alpaca_lineage_policy_lab.comparison.correlate",
                 side_effect=evaluated,
@@ -3122,8 +3134,8 @@ class PolicyComparisonTests(TestCase):
             ) as select_prices,
             patch(
                 "libs.alpaca_lineage_policy_lab.comparison.make_publication",
-                return_value=(candidate_receipt, {"candidate": "in-memory"}),
-            ),
+                return_value=(candidate_receipt, candidate_boundaries),
+            ) as construct,
             patch(
                 "libs.alpaca_lineage_policy_lab.comparison._group_dimensions",
                 side_effect=(copy.deepcopy(dimensions), copy.deepcopy(dimensions)),
@@ -3132,6 +3144,9 @@ class PolicyComparisonTests(TestCase):
             result = compare("unused-store", "AAA", policy)
 
         self.assertTrue(result["comparison"]["parity"])
+        construct.assert_called_once()
+        self.assertIs(completed["candidate_receipts"]["AAA"], candidate_receipt)
+        self.assertIs(completed["candidate_boundaries"]["AAA"], candidate_boundaries)
         self.assertEqual(0, result["evidence_quality"]["quarantine_count"])
         self.assertEqual([], result["evidence_quality"]["fact_producers"])
         self.assertEqual(0, result["active_suffix"]["certificate_count"])

@@ -119,13 +119,17 @@ class ServingGapRejoinTests(NativeCase):
         self.assertEqual((migration["projection_groups"], migration["projection_source_reads"]), (1, 0))
         self.assertEqual({"LATER": [gap]}, repairs(self.store))
         partial = DataLibrary(store=self.store)
-        self.assertEqual(accepted, {k: v.bars for k, v in partial.get_histories(public_id).items()})
+        for name, history in partial.get_histories(public_id).items():
+            self.assertEqual(accepted[name], history.bars[2:])
+            self.assertEqual(
+                [bar.session.isoformat() for bar in history.bars], [day for day in days if day != gap]
+            )
         self.assertEqual(partial.resolve_ticker("LATER", on=gap), ())
-        self.assertEqual(partial.get_security(public_id).stored_session_count, len(days[3:]))
+        self.assertEqual(partial.get_security(public_id).stored_session_count, len(days) - 1)
         stream = io.StringIO()
         partial.write_flat_online_csv(stream)
         exported = [row for row in csv.DictReader(io.StringIO(stream.getvalue())) if row["ticker"] == "LATER"]
-        self.assertEqual(days[3:], [row["date"] for row in exported])
+        self.assertEqual([day for day in days if day != gap], [row["date"] for row in exported])
 
         rebuild(self.store)
         rebuild_universe(self.store)

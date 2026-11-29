@@ -232,7 +232,7 @@ def _label_candidate(selected, control):
     }, trace
 
 
-def evaluate(store, seed, policy, control_policy, selected, maximum):
+def evaluate(store, seed, policy, control_policy, selected, maximum, *, completed_callback=None):
     from .policy import require_generic_policy
 
     require_generic_policy(policy)
@@ -317,7 +317,7 @@ def evaluate(store, seed, policy, control_policy, selected, maximum):
         candidate = candidate_completed["candidate"]
         trace = candidate_completed["refinement"]
     impact = compare_frames(control_frame, candidate, maximum)
-    return {
+    result = {
         "group": selected["selected_group"],
         "seed_symbol": seed,
         "mode": "paired_same_inputs",
@@ -332,3 +332,17 @@ def evaluate(store, seed, policy, control_policy, selected, maximum):
         "dated_labels": label_trace,
         "control_correlation_reused": shared,
     }
+    if completed_callback is not None:
+        # The caller owns this optional in-memory continuation. It preserves
+        # selected payloads and completed decisions, not serialized assertions.
+        completed_callback(
+            {
+                "selected": selected,
+                "control": control,
+                "control_frame": control_frame,
+                "candidate_frame": candidate,
+                "candidate_completed": candidate_completed if not shared else None,
+                "result": result,
+            }
+        )
+    return result

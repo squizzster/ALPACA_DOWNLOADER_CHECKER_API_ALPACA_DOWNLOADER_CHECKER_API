@@ -19,6 +19,7 @@ from libs.alpaca_end_of_day_security_correlation.ownership_interval_rules import
     OwnershipIntervalRule,
 )
 from libs.alpaca_end_of_day_security_correlation.row_correlation import (
+    CANDIDATE_ROW_CORRELATION_RULES,
     ROW_CORRELATION_RULES,
     RowCorrelationRule,
 )
@@ -519,6 +520,7 @@ def _compile_schema_four(
         (104, 37),
         (105, 37),
         (106, 37),
+        (107, 37),
         (CORRELATION_VERSION, LINEAGE_VERSION),
     }:
         raise CorrelationPolicyError(
@@ -571,7 +573,9 @@ def _compile_schema_four(
         established["row_rules"],
         "execution.established_fixed_point.row_rules",
     )
-    expected_rows = [rule.name for rule in ROW_CORRELATION_RULES if rule.name != MANDATORY_ROW_DEFAULT]
+    expected_rows = [
+        rule.name for rule in schema_four_row_rules(correlation_version) if rule.name != MANDATORY_ROW_DEFAULT
+    ]
     if row_names != expected_rows:
         raise CorrelationPolicyError("schema-v4 row rules must be the unchanged ordered v59 rules")
     if established["row_default"] != MANDATORY_ROW_DEFAULT:
@@ -669,6 +673,7 @@ def _compile_schema_four(
                 (104, 37),
                 (105, 37),
                 (106, 37),
+                (107, 37),
                 (CORRELATION_VERSION, LINEAGE_VERSION),
             }
             else "published_reference"
@@ -756,7 +761,7 @@ def _compile_schema_four(
 
     established_rules = tuple(OWNERSHIP_INTERVAL_RULES[:3])
     ownership_rules = (*established_rules, OWNERSHIP_INTERVAL_RULES[3])
-    row_rules = tuple(ROW_CORRELATION_RULES)
+    row_rules = schema_four_row_rules(correlation_version)
     semantic = {
         "schema_version": 4,
         "execution": {
@@ -919,6 +924,20 @@ def _compile_schema_four(
         file_sha256=hashlib.sha256(raw).hexdigest(),
         semantic_sha256=hashlib.sha256(canonical).hexdigest(),
         source=str(path),
+    )
+
+
+def schema_four_row_rules(correlation_version):
+    """Keep older completed cascades intact while admitting the new producers."""
+    if correlation_version < 108:
+        return tuple(ROW_CORRELATION_RULES)
+    position = next(
+        i for i, rule in enumerate(ROW_CORRELATION_RULES) if rule.name == "unique_uuid_candidate_with_warnings"
+    )
+    return (
+        *ROW_CORRELATION_RULES[:position],
+        *CANDIDATE_ROW_CORRELATION_RULES,
+        *ROW_CORRELATION_RULES[position:],
     )
 
 
@@ -1189,7 +1208,7 @@ def _production_executable_profile(policy: CompiledPolicy) -> bool:
         policy.max_passes == 3
         and policy.established_ownership_rules == OWNERSHIP_INTERVAL_RULES[:3]
         and policy.ownership_rules == OWNERSHIP_INTERVAL_RULES
-        and policy.row_rules == ROW_CORRELATION_RULES
+        and policy.row_rules == schema_four_row_rules(policy.implementation_correlation_version)
         and policy.terminal_rule == TERMINAL_FALLBACK_RULE_NAME
         and policy.evidence_fact_producers == ()
         and policy.evidence_fact_types == ()

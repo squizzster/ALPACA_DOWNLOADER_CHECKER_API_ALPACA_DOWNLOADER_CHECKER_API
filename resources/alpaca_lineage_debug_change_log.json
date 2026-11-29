@@ -142,5 +142,10 @@
     "modifications": [
       "Preserve completed generic comparisons under their recorded policy and group generations across the dated assignment continuation and recovery changes."
     ]
+  },
+  {
+    "modifications": [
+      "Expose the generic bounded split and unit-episode rules, retain completed paired frames through an optional in-memory continuation, and preserve compatibility with applicable completed generic reports under their original control bindings."
+    ]
   }
 ]

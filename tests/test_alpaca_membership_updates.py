@@ -237,6 +237,19 @@ class MembershipUpdateTests(TestCase):
             with self.subTest(changed=changed), self.assertRaises(LineageError):
                 membership_updates.apply_completed(reports, current, completed)
 
+    def test_current_row_rules_keep_completed_membership_but_unknown_policy_rejects(self):
+        reports, evidence, selected, _, _, _ = fixture()
+        selected = {**selected, "store": "/synthetic", "membership_version": 107}
+        _, trace = component_refinement.refine(reports, evidence, selected)
+        completed = {"store": "/synthetic", "plan": trace}
+        with patch.object(component_refinement, "refine", side_effect=AssertionError("accepted plan replay")):
+            _, accepted = membership_updates.apply_completed(
+                reports, {**selected, "membership_version": 108}, completed
+            )
+            self.assertIs(accepted, trace)
+            with self.assertRaisesRegex(LineageError, "membership policy changed"):
+                membership_updates.apply_completed(reports, {**selected, "membership_version": 109}, completed)
+
     def test_missing_edges_preserve_accepted_owner_and_cached_negative(self):
         reports, evidence, _, controls, plan, ruleset = fixture()
         reports["NEW"]["uuid_lineage_edges"] = []

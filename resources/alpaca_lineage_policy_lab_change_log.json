@@ -134,5 +134,11 @@
     "modifications": [
       "Compare current donor components under correlation v94 and admit exact frozen v93 publications as baselines."
     ]
+  },
+  {
+    "modifications": [
+      "Admit exact frozen correlation v107 publications as read-only comparison baselines under their original version, policy and calendar bindings while rejecting unknown versions.",
+      "Carry each first-produced candidate receipt alongside its completed boundaries so selected publication can consume the constructed output without repeating artifact construction."
+    ]
   }
 ]

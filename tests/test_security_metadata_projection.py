@@ -142,7 +142,7 @@ class MetadataProjectionTests(NativeCase):
             self.assertIn(extension, data.plan_metadata_export()["extensions"])
             mixed = data.write_metadata_export(self.directory / "mixed")
             manifest = json.loads(Path(mixed["manifest"]).read_text())
-            self.assertEqual(manifest["version"], 3)
+            self.assertEqual(manifest["version"], 4)
             self.assertIn(extension, manifest["extensions"])
             with gzip.open(mixed["records_file"], "rt") as rows:
                 records = {item["public_id"]: item for item in map(json.loads, rows)}
@@ -227,7 +227,7 @@ class MetadataProjectionTests(NativeCase):
         pq_row = json.loads(gzip.decompress(Path(binary["records_file"]).read_bytes()))
         for result in (text, binary):
             manifest = json.loads(Path(result["manifest"]).read_text())
-            self.assertEqual(manifest["version"], 3)
+            self.assertEqual(manifest["version"], 4)
             self.assertIn("listing_exchange_changes", manifest["extensions"])
             self.assertIn("historical_listings", manifest["extensions"])
         self.assertEqual(csv_row["listing_exchange_changes"], [change])

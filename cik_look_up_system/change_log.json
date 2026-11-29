@@ -1,0 +1,37 @@
+[
+  {
+    "modifications": [
+      "Introduce independent dated CIK trials from completed CLI metadata exports, request-keyed HTTP caching and resumable rate-limited Massive access."
+    ]
+  },
+  {
+    "modifications": [
+      "Select sorted distinct active, tradable tickers from completed metadata exports at a requested stored session and collect one undated bounded-range response with stable query ordering, explicit coverage and no pagination or retry."
+    ]
+  },
+  {
+    "modifications": [
+      "Prepare complete active and complementary identity inventories plus sorted current and dated range batch plans offline, preserving historical labels, ambiguity and applicable completed active selections."
+    ]
+  },
+  {
+    "modifications": [
+      "Plan historical requests on shared dates buffered by three market sessions at each range edge, use the later middle session for short ranges, cap sorted batches at 400 tickers and carry applicable completed historical observations."
+    ]
+  },
+  {
+    "modifications": [
+      "Add a metadata-export-driven historical batch runner with cache-independent deterministic plans, interpreted page caching, scoped observation reuse, validated pagination and transactional restart without replaying completed work."
+    ]
+  },
+  {
+    "modifications": [
+      "Plan active and historical observations by maximum remaining date coverage, use explicitly dated adaptive alphabetical HTTP seeks with durable split-ticker continuation, and support fresh cache runs with preserved comparison baselines."
+    ]
+  },
+  {
+    "modifications": [
+      "Add an offline SQLite observation store that imports completed dated ticker decisions with separate lineage links and transactional import acknowledgements, preserving all provider evidence and conflicting observations without repeating HTTP or interpretation; accept metadata protocol 4's unchanged ticker-range and asset-snapshot inputs."
+    ]
+  }
+]

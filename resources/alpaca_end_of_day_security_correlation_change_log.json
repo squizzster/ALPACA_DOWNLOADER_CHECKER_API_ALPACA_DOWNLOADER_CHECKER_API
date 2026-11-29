@@ -672,5 +672,10 @@
     "modifications": [
       "Bound the trading label across a native same-ticker split followed by a rename when the CUSIP and provider identity chain distinguishes the continuing security."
     ]
+  },
+  {
+    "modifications": [
+      "Add canonical generic rules for bounded explicit-split continuity, separately dated predecessors and unit-component trading episodes after prolonged inactivity. Preserve completed non-observation exclusions, independent recipient identities, competing owners, unchanged membership decisions and unresolved earlier scope."
+    ]
   }
 ]

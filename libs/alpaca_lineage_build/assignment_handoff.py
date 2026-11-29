@@ -258,9 +258,10 @@ def assemble(projection):
     }
 
 
-def serving_ownership(receipt):
+def serving_ownership(receipt, *, selected_parts=None):
     """Join completed boundary runs at the producer, once per new combination."""
-    selected_parts = {kind: selected(receipt, kind) for kind in receipt["boundaries"]}
+    if selected_parts is None:
+        selected_parts = {kind: selected(receipt, kind) for kind in receipt["boundaries"]}
     if any(value is None for value in selected_parts.values()):
         return None  # Legacy publication: the reader assembles selected bodies.
     views, offsets = {}, {}

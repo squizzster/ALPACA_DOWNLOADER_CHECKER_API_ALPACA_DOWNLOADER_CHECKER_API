@@ -430,7 +430,9 @@ class ServingCatalogueTests(NativeCase):
         data = self.bootstrap()
         self.assertEqual({s.tickers for s in data.list_securities()}, {("TEST",), ("GAP",)})
         self.assertEqual(status(self.store)["ineligible_identities"], len(cases) - 1)
-        (recent,) = data.resolve_ticker("GAP")
+        early, recent = data.resolve_ticker("GAP")
+        self.assertEqual(early.first_session.isoformat(), self.bars[0]["t"][:10])
+        self.assertEqual(early.public_id, recent.public_id)
         self.assertEqual(recent.first_session.isoformat(), self.bars[3]["t"][:10])
         for name in cases:
             self.assertEqual(len(StandaloneReader(self.store).get_history(name)["bars"]), len(cases[name]))
@@ -556,7 +558,10 @@ class ServingCatalogueTests(NativeCase):
             self.assertEqual(recent.first_session.isoformat(), "2023-12-18")
             decisions = self.catalogue_groups("NEW")["NEW"]["decisions"]
             self.assertTrue(decisions[0]["eligible"])
-            self.assertEqual(decisions[0]["publication_start_after_missing_session"], "2023-12-15")
+            self.assertEqual(
+                decisions[0]["unresolved_missing_sessions"], ["2023-12-13", "2023-12-14", "2023-12-15"]
+            )
+            self.assertNotIn("publication_start_after_missing_session", decisions[0])
             self.assertEqual(decisions[0]["explained_missing_sessions"], [])
             self.assertTrue(StandaloneReader(self.store).get_history("NEW")["bars"])
 

@@ -14,10 +14,13 @@ from . import (
     same_ticker_distribution,
     security_relations,
     sourced_rename,
+    split_predecessor_candidate,
+    unit_origin_episode,
 )
 from .closed_departure import (
     BoundedSourceOwnership,
     DatedCurrentAnchorOwnership,
+    IndependentPeerSplitOwnership,
     ObservedCurrentSessionOwnership,
     assess_current_source,
     continue_current_source,
@@ -68,6 +71,7 @@ from .source_continuity import (
 )
 from .sourced_succession import certify_sourced_successions
 from .split_rename_ownership import literal_source_conflict, occupation_conflict
+from .split_source_candidate import NAME as EXPLICIT_SPLIT_SOURCE_RULE
 from .terminal_episode import (
     VACANT_TICKER_BRIDGE_REASON,
     DatedDeparturePrefix,
@@ -191,6 +195,8 @@ class _RowRuleContext:
     pre_entry_carry_forward_exclusions: tuple = ()
     closed_prior_action_anchored_suffixes: bool = False
     current_source_ownership: BoundedSourceOwnership | None = None
+    split_predecessor_interval: TickerOwnershipInterval | None = None
+    unit_episode: unit_origin_episode.UnitOriginEpisodeBounds | None = None
     sourced_rename_mapping: sourced_rename.RenameCertificate | sourced_rename.DisputedMapping | None = None
     former_occupation: tuple[FormerTickerPeriods, ...] = ()
     due_bill_intervals: tuple[TickerOwnershipInterval, ...] = ()
@@ -314,6 +320,9 @@ class CorrelationCache:
         split_suffix_current_sources=False,
         split_continuity=False,
         dated_current_anchor_sources=False,
+        independent_split_peers=False,
+        bounded_split_predecessors=False,
+        unit_origin_episodes=False,
         resumed_current_sources=False,
         observed_current_sessions=False,
         cross_label_stock_merger_occupation=False,
@@ -345,6 +354,9 @@ class CorrelationCache:
         self.split_suffix_current_sources = split_suffix_current_sources
         self.split_continuity = split_continuity
         self.dated_current_anchor_sources = dated_current_anchor_sources
+        self.independent_split_peers = independent_split_peers
+        self.bounded_split_predecessors = bounded_split_predecessors
+        self.unit_origin_episodes = unit_origin_episodes
         self.resumed_current_sources = resumed_current_sources
         self.observed_current_sessions = observed_current_sessions
         self.cross_label_stock_merger_occupation = cross_label_stock_merger_occupation
@@ -423,6 +435,8 @@ class CorrelationCache:
         self.retained_split_suffixes = set()
         self.accepted_same_ticker_distributions = {}
         self._current_source_ownership = {}
+        self._split_predecessor_intervals = {}
+        self._unit_origin_episodes = {}
         self._session_consensus = {}
 
     def provider_evidence(self, lineage):
@@ -581,6 +595,7 @@ class CorrelationCache:
                     allow_dated_current_anchor=self.dated_current_anchor_sources,
                     allow_resumed_current_source=self.resumed_current_sources,
                     allow_observed_current_session=self.observed_current_sessions,
+                    independent_split_peers=self.independent_split_peers,
                     selected_sources=self.selected_evidence if self.rename_scope_complete else None,
                     **kwargs,
                 )
@@ -597,6 +612,37 @@ class CorrelationCache:
         if key not in self._source_work:
             self._source_work[key] = PreparedSource(items)
         return self._source_work[key]
+
+    def split_predecessor_interval(self, symbol, lineage, edges, work, consensus, current, **kwargs):
+        if not self.bounded_split_predecessors:
+            return None
+        if symbol not in self._split_predecessor_intervals:
+            self._split_predecessor_intervals[symbol] = split_predecessor_candidate.assess(
+                symbol,
+                lineage,
+                edges,
+                work,
+                consensus,
+                current,
+                complete_sources=self._name_change_sources,
+                peer_lineages=tuple((self.selected_evidence or {}).values()),
+                **kwargs,
+            )
+        return self._split_predecessor_intervals[symbol]
+
+    def unit_origin_episode(self, symbol, lineage, work, consensus, *, complete):
+        if not self.unit_origin_episodes:
+            return None
+        if symbol not in self._unit_origin_episodes:
+            self._unit_origin_episodes[symbol] = unit_origin_episode.assess(
+                symbol,
+                lineage,
+                work,
+                consensus,
+                complete=complete,
+                complete_sources=self._name_change_sources,
+            )
+        return self._unit_origin_episodes[symbol]
 
     def former_occupation(self, symbol):
         if not self.former_ticker_occupation or not self.rename_scope_complete:
@@ -647,6 +693,8 @@ class CorrelationCache:
         self._sourced_successions = dict(established._sourced_successions)
         self._source_work = dict(established._source_work)
         self._current_source_ownership = dict(established._current_source_ownership)
+        self._split_predecessor_intervals = dict(established._split_predecessor_intervals)
+        self._unit_origin_episodes = dict(established._unit_origin_episodes)
         self.cash_due_bill_continuations = established.cash_due_bill_continuations
         self._due_bill_intervals = established._due_bill_intervals
         self._session_consensus = dict(established._session_consensus)
@@ -1393,7 +1441,7 @@ def _retired_label_observation(symbol, lineage):
     return None
 
 
-def _apply_unique_uuid_candidate_rule(context: _RowRuleContext) -> _RowDecision | None:
+def _carry_forward_disposition(context: _RowRuleContext) -> _RowDecision | None:
     if any(
         item.symbol == context.requested_symbol and item.first <= context.session_date <= item.last
         for item in context.pre_entry_carry_forward_exclusions
@@ -1414,6 +1462,13 @@ def _apply_unique_uuid_candidate_rule(context: _RowRuleContext) -> _RowDecision 
             reason_codes=("terminal_nontrading_carry_forward",),
             candidates=tuple(sorted(excluded_candidates)),
         )
+    return None
+
+
+def _apply_unique_uuid_candidate_rule(context: _RowRuleContext) -> _RowDecision | None:
+    excluded = _carry_forward_disposition(context)
+    if excluded is not None:
+        return excluded
     own_intervals = [item for item in context.intervals if item.historical_symbol == context.requested_symbol]
     current = _bounded_current_candidate(context.current_source_ownership, context.session_date)
     if current is not None:
@@ -1843,6 +1898,69 @@ ROW_CORRELATION_RULES = (
 )
 
 
+def _apply_explicit_split_source_rule(context):
+    if isinstance(
+        context.current_source_ownership, IndependentPeerSplitOwnership
+    ) and context.current_source_ownership.contains(context.session_date):
+        # Completed non-observation dispositions retain precedence inside the
+        # candidate's newly supported source bounds as well as outside them.
+        return _apply_unique_uuid_candidate_rule(context)
+    return None
+
+
+def _apply_explicit_split_predecessor_rule(context):
+    interval = context.split_predecessor_interval
+    if interval is None or not interval.contains(context.session_date):
+        return None
+    excluded = _carry_forward_disposition(context)
+    if excluded is not None:
+        return excluded
+    return _RowDecision(
+        branch=CORRELATED_BRANCH,
+        asset_id=interval.asset_id,
+        cusip=interval.cusip,
+        interval=interval,
+        identity_confidence="action_supported",
+        correlation_method=split_predecessor_candidate.NAME,
+        warning_codes=("bounded_predecessor_own_cusip_evidence", "earlier_history_not_established"),
+    )
+
+
+def _apply_unit_origin_episode_rule(context):
+    episode = context.unit_episode
+    if episode is None:
+        return None
+    excluded = _carry_forward_disposition(context)
+    if excluded is not None:
+        return excluded
+    if context.session_date < episode.first:
+        return _RowDecision(
+            branch=UNCORRELATED_BRANCH,
+            reason_codes=(unit_origin_episode.NON_OBSERVATION_REASON,)
+            if episode.inert_first <= context.session_date <= episode.inert_last
+            else ("earlier_traded_episode_owner_not_established",),
+            correlation_method=unit_origin_episode.NAME,
+        )
+    if context.session_date <= episode.last:
+        return _RowDecision(
+            branch=CORRELATED_BRANCH,
+            asset_id=episode.asset_id,
+            cusip=episode.cusip,
+            historical_symbol=episode.symbol,
+            identity_confidence="action_supported",
+            correlation_method=unit_origin_episode.NAME,
+            warning_codes=("bounded_unit_component_traded_episode",),
+        )
+    return None
+
+
+CANDIDATE_ROW_CORRELATION_RULES = (
+    RowCorrelationRule(EXPLICIT_SPLIT_SOURCE_RULE, _apply_explicit_split_source_rule),
+    RowCorrelationRule(split_predecessor_candidate.NAME, _apply_explicit_split_predecessor_rule),
+    RowCorrelationRule(unit_origin_episode.NAME, _apply_unit_origin_episode_rule),
+)
+
+
 def row_correlation_rule_order(*, rules: tuple[RowCorrelationRule, ...] | None = None) -> list[dict[str, Any]]:
     rules = ROW_CORRELATION_RULES if rules is None else rules
     row_rules = [{"order": rule_order, "name": rule.name} for rule_order, rule in enumerate(rules, start=1)]
@@ -2027,6 +2145,8 @@ def correlate_download_rows(
     row_rules: tuple[RowCorrelationRule, ...] | None = None,
     established_segments: tuple[dict[str, Any], ...] = (),
     current_source_ownership: BoundedSourceOwnership | None = None,
+    split_predecessor_interval: TickerOwnershipInterval | None = None,
+    unit_episode=None,
     sourced_rename_histories=(),
     sourced_rename_mapping=None,
 ) -> dict[str, list[dict[str, Any]]]:
@@ -2170,6 +2290,8 @@ def correlate_download_rows(
         distinct_uuid_transition=distinct_uuid_transition,
         current_symbol_reuse=current_symbol_reuse,
         current_source_ownership=current_source_ownership,
+        split_predecessor_interval=split_predecessor_interval,
+        unit_episode=unit_episode,
         sourced_rename_mapping=sourced_rename_mapping,
         dated_same_symbol_predecessors=dated_same_symbol_predecessors,
         predecessor_prefixes=predecessor_prefixes,

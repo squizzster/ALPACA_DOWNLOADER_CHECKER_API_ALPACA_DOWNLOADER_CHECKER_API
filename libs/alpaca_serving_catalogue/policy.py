@@ -8,7 +8,7 @@ from libs.alpaca_pricing_download.contract import ADJUSTMENTS, NEW_YORK, timesta
 from libs.common.debug_trace import traced
 from libs.common.us_equity_market_session_calendar import expected_market_session_coverage
 
-from . import cusip_dates, gap_suffix
+from . import available_ranges, cusip_dates, gap_absence, gap_suffix
 from .contract import CatalogueError, policy
 from .offline import available_checkpoints, previous_checkpoints, select_offline
 from .reuse import extend_ticker_ranges, select_prefixes
@@ -610,8 +610,121 @@ def adopt_validated_gap_suffix(group, previous, symbols, records):
     )
 
 
+def adoptable_available_records(previous, *, completed_absences=None, store=None, group_key=None):
+    """Select accepted gap-only suffixes without revisiting their completed checks."""
+    public = {item["public_id"]: item for item in previous["securities"]}
+    candidates = {
+        item["public_id"]: item
+        for item in previous["decisions"]
+        if item["eligible"]
+        and item.get("supported_gap_suffix_version") == 1
+        and item.get("publication_start_after_missing_session")
+        and not item.get("publication_start_after_unresolved")
+        and not item.get("publication_start_after_price_basis")
+        and not item.get("price_basis_limits")
+    }
+    result = {}
+    for record in previous["history_validation"]["prefix_records"]:
+        public_id = record["public_id"]
+        if public_id not in candidates:
+            continue
+        decision = candidates[public_id]
+        missing = set(record["missing_sessions"]) - set(decision["explained_missing_sessions"])
+        uncertain = missing.intersection(record["source_sessions_in_gaps"])
+        if uncertain:
+            if public_id in (completed_absences or {}):
+                uncertain -= gap_absence.selected_result(
+                    completed_absences[public_id],
+                    store=store,
+                    group_key=group_key,
+                    previous=previous,
+                    public_id=public_id,
+                    missing=missing,
+                )
+            else:
+                uncertain -= gap_absence.absent_sessions(
+                    previous["history_validation"],
+                    previous["history_validation"]["identities"][public_id],
+                    uncertain,
+                )
+        if (
+            not missing
+            or uncertain
+            or record.get("session_dates") is None
+            or record["price_reasons"]
+            or record.get("dated_price_token")
+            or public[public_id].get("price_basis_limits")
+            or public[public_id].get("price_exclusions")
+        ):
+            continue
+        result[public_id] = decision, record, missing
+    return result
+
+
+def adopt_validated_available_ranges(group, previous, records=None):
+    """Project known absent sessions from the applicable completed serving result."""
+    if group.references != previous["references"]:
+        raise CatalogueError("available-range recovery input generation changed")
+    records = adoptable_available_records(previous) if records is None else records
+    if not records:
+        return None
+    sources = group.evidence["sources"]
+    historical = group.historical_label_intervals()
+    completed, projected = {}, {}
+    split_dates = None
+    for security in group.summary["securities"]:
+        public_id = security["public_id"]
+        if public_id not in records:
+            continue
+        decision, record, missing = records[public_id]
+        members, observations = _metadata(group, public_id, sources=sources)
+        summary = {
+            key: record[key]
+            for key in ("public_id", "first_session", "last_session", "ticker_ranges", "coverage")
+        }
+        public, split_dates = _security_record(
+            group,
+            security,
+            summary,
+            members,
+            observations,
+            sources,
+            split_dates,
+            historical_interval=historical.get(public_id),
+        )
+        projected[public_id] = available_ranges.project(public, record["session_dates"], missing)
+        completed[public_id] = {
+            **{
+                key: value
+                for key, value in decision.items()
+                if key not in ("publication_start_after_missing_session", "supported_gap_suffix_version")
+            },
+            "available_ranges_version": available_ranges.VERSION,
+            "unresolved_missing_sessions": sorted(missing),
+            "absent_missing_sessions": sorted(missing),
+        }
+    if not completed:
+        return None
+    return (
+        {
+            **previous,
+            "decision_generation": uuid4().hex,
+            "decisions": [completed.get(item["public_id"], item) for item in previous["decisions"]],
+            "securities": [projected.get(item["public_id"], item) for item in previous["securities"]],
+            "validation_work": {
+                "reused_history_prefixes": len(completed),
+                "full_history_evaluations": 0,
+                "checked_bars": 0,
+            },
+        },
+        list(projected.values()),
+    )
+
+
 @traced("serving_evaluation")
-def evaluate(group, previous=(), *, rebuild_projection=False, supported_gap_suffix=True):
+def evaluate(
+    group, previous=(), *, rebuild_projection=False, supported_gap_suffix=True, preserve_gap_ranges=True
+):
     from alpaca_end_of_day.standalone import HistoryPrefixChanged, UnservableHistoryError
 
     # The locked group owns identity assignments and numerical source choices;
@@ -791,10 +904,26 @@ def evaluate(group, previous=(), *, rebuild_projection=False, supported_gap_suff
             missing.difference_update(filled)
             source_sessions.difference_update(filled)
             gap_bars = _remaining_gap_bars(gap_bars, interior, missing)
+        carried_absence = set()
         if missing and prefix and prefix["refresh_gap_sources"]:
+            from alpaca_end_of_day._history_coverage import coverage_sources
+
+            contributors = set().union(*(coverage_sources(view) for view in coverage.values()))
             from .gaps import refresh_presence
 
-            source_sessions = refresh_presence(group, previous, inputs, missing, observed_raw)
+            source_sessions = refresh_presence(
+                group,
+                previous,
+                inputs,
+                missing,
+                observed_raw,
+                absence_scope={
+                    "public_id": public_id,
+                    "previous_publication": prefix.get("previous_publication"),
+                    "contributors": contributors,
+                    "sessions": carried_absence,
+                },
+            )
         first_session = (
             before[0]["session"]
             if before
@@ -878,7 +1007,55 @@ def evaluate(group, previous=(), *, rebuild_projection=False, supported_gap_suff
         unresolved_gaps = missing - explained
         gap_cutoff = protected = previous_publication = None
         adopted_gap_suffix = False
-        if unresolved_gaps:
+        completed_gap_assessment = set()
+        absent_gaps = (unresolved_gaps - source_sessions) | (unresolved_gaps & carried_absence)
+        if unresolved_gaps and prefix and not prefix["refresh_gap_sources"]:
+            # Prefix selection already accepted the unchanged gap scope. Carry
+            # its completed contributor-absence decision, not its derivation.
+            for old in previous:
+                if old["decision_generation"] == prefix.get("previous_publication"):
+                    if prefix.get("retained_owned_suffix") and unresolved_gaps - absent_gaps:
+                        requested_absence = unresolved_gaps - absent_gaps
+                        completed_absence = gap_absence.narrowed_operation_result(
+                            getattr(getattr(group, "_reader", None), "store", None),
+                            old,
+                            public_id,
+                            coverage,
+                            inputs,
+                            requested_absence,
+                        )
+                        if completed_absence is not None:
+                            completed_gap_assessment.update(requested_absence)
+                            absent_gaps.update(completed_absence)
+                    prior_decision = next(d for d in old["decisions"] if d["public_id"] == public_id)
+                    if prior_absent := prior_decision.get("absent_missing_sessions"):
+                        from alpaca_end_of_day._history_coverage import coverage_sources
+
+                        contributors = set().union(*(coverage_sources(v) for v in coverage.values()))
+                        prior_coverage = old["history_validation"]["identities"][public_id]
+                        if contributors == set().union(*(coverage_sources(v) for v in prior_coverage.values())):
+                            absent_gaps.update(unresolved_gaps.intersection(prior_absent))
+                    break
+        if (
+            preserve_gap_ranges
+            and supported_gap_suffix
+            and unresolved_gaps - absent_gaps - completed_gap_assessment
+        ):
+            absent_gaps.update(
+                gap_absence.absent_sessions(
+                    validation, coverage, unresolved_gaps - absent_gaps - completed_gap_assessment
+                )
+            )
+        publish_available = bool(
+            unresolved_gaps
+            and preserve_gap_ranges
+            and supported_gap_suffix
+            and not reasons
+            and not coverage_limits
+            and unresolved_gaps <= absent_gaps
+            and gap_suffix.supported_current_source(sources, inputs, members, public_id, last_session)
+        )
+        if unresolved_gaps and not publish_available:
             latest_gap = max(unresolved_gaps)
             supported_start = None
             if prefix and not reasons:
@@ -930,6 +1107,15 @@ def evaluate(group, previous=(), *, rebuild_projection=False, supported_gap_suff
                 "eligible": not reasons,
                 "reasons": sorted(reasons),
                 "explained_missing_sessions": sorted(explained),
+                **(
+                    {
+                        "available_ranges_version": available_ranges.VERSION,
+                        "unresolved_missing_sessions": sorted(unresolved_gaps),
+                        "absent_missing_sessions": sorted(unresolved_gaps),
+                    }
+                    if publish_available
+                    else {}
+                ),
                 **({"price_basis_limits": coverage_limits} if coverage_limits else {}),
             }
         )
@@ -992,6 +1178,10 @@ def evaluate(group, previous=(), *, rebuild_projection=False, supported_gap_suff
             if prior is None
             else None
         )
+        if publish_available and session_dates is None:
+            # The completed clean calendar decision already identifies every
+            # missing date. Assemble its legacy date projection, never prices.
+            session_dates = gap_suffix.legacy_session_dates(first_session, last_session, missing)
         accepted_range = (
             next(
                 (
@@ -1208,6 +1398,8 @@ def evaluate(group, previous=(), *, rebuild_projection=False, supported_gap_suff
             historical_interval=historical.get(public_id),
             label_changes=label_changes,
         )
+        if publish_available:
+            public_record = available_ranges.project(public_record, session_dates, unresolved_gaps)
         securities.append(public_record)
     completed = {
         "locator": min(group.references["pricing"]),

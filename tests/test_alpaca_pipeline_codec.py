@@ -23,6 +23,25 @@ def roundtrip(value):
 
 
 class PipelineCodecTests(unittest.TestCase):
+    def test_canonical_rules_cross_transport_without_recompilation_or_execution(self):
+        from libs.alpaca_end_of_day_security_correlation.row_correlation import RowCorrelationRule
+        from libs.alpaca_lineage_build.correlation_policy import load_authorized_policy
+
+        policy = load_authorized_policy()
+        with patch(
+            "libs.alpaca_lineage_build.correlation_policy.compile_policy_document",
+            side_effect=AssertionError("transport recompiled policy"),
+        ):
+            restored = roundtrip(policy)
+        self.assertEqual(restored, policy)
+        for before, after in zip(policy.row_rules, restored.row_rules, strict=True):
+            self.assertIs(after, before)
+        # Matching the registered name does not permit substituting executable
+        # behavior or carrying a caller-authored rule through the boundary.
+        existing = policy.row_rules[0]
+        with self.assertRaisesRegex(HandoffError, "unregistered policy rule"):
+            roundtrip(RowCorrelationRule(existing.name, lambda context: None))
+
     def test_complete_pricing_acceptances_keep_values_scope_and_aliases(self):
         row = ("2026-11-10T21:00:00Z", "1", "1", "1", "1", "1", "1", "1")
         comparison = HistoryComparison("unchanged", (), (row,))

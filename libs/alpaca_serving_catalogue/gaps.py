@@ -16,7 +16,10 @@ def identity_gaps(group):
         if not (
             "unexplained_missing_sessions" in decision["reasons"]
             or decision["eligible"]
-            and decision.get("publication_start_after_missing_session")
+            and (
+                decision.get("publication_start_after_missing_session")
+                or decision.get("available_ranges_version")
+            )
         ):
             continue
         public_id = decision["public_id"]
@@ -33,7 +36,7 @@ def gap_queries(group):
     return queries
 
 
-def refresh_presence(snapshot, previous, inputs, days, observed_raw):
+def refresh_presence(snapshot, previous, inputs, days, observed_raw, *, absence_scope=None):
     """Refresh all-view gap evidence for the dates and sources still unanswered."""
     unknown = {name: set(days) for name in inputs}
     present = set()
@@ -49,6 +52,19 @@ def refresh_presence(snapshot, previous, inputs, days, observed_raw):
                 carried[name] = applicable_dates(snapshot, name, old[name], days, inserted_sessions=inserted)
                 present.update(inserted)
                 observed_raw.setdefault(name, {}).update(dict.fromkeys(inserted, True))
+        if absence_scope and group.get("decision_generation") == absence_scope["previous_publication"]:
+            public_id = absence_scope["public_id"]
+            prior_coverage = checkpoint["identities"].get(public_id, {})
+            contributors = set().union(*(coverage_sources(view) for view in prior_coverage.values()))
+            if contributors and contributors == absence_scope["contributors"] and contributors <= carried.keys():
+                decision = next(item for item in group["decisions"] if item["public_id"] == public_id)
+                accepted = days.intersection(
+                    decision.get("absent_missing_sessions", ()), *(carried[name] for name in contributors)
+                )
+                absence_scope["sessions"].update(accepted)
+                for name in contributors:
+                    unknown[name].difference_update(accepted)
+                    observed_raw.setdefault(name, {}).update(dict.fromkeys(accepted, False))
         whole = days.intersection(*carried.values()) if carried.keys() == old.keys() else set()
         for record in checkpoint["prefix_records"]:
             common = days.intersection(record["missing_sessions"])

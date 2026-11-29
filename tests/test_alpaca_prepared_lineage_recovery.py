@@ -6,10 +6,17 @@ import unittest
 from contextlib import ExitStack, contextmanager
 from unittest.mock import patch
 
-from test_alpaca_durable_maintenance import fixture
+from test_alpaca_durable_maintenance import fixture, seed_group
 
 from alpaca_end_of_day import StandaloneReader
-from libs.alpaca_lineage_build import assignment_handoff, group_engine, pipeline, storage, transform
+from libs.alpaca_lineage_build import (
+    assignment_handoff,
+    group_engine,
+    pipeline,
+    prepared_recovery,
+    storage,
+    transform,
+)
 from libs.alpaca_lineage_build.contract import COMPUTATION_REVISION
 from libs.alpaca_lineage_build.correlation_policy import load_authorized_policy
 from libs.alpaca_lineage_build.observations import select_observations
@@ -50,6 +57,213 @@ def candidate_for(store):
 
 
 class PreparedRecoveryTests(unittest.TestCase):
+    def mixed(self, store):
+        root = store / "end_of_day/lineage"
+        index = storage.read_index(root)
+        previous = {name: storage.read_receipt(root, name, index) for name in ("AAA", "BBB")}
+        boundaries = {name: storage.read_boundaries(root, receipt) for name, receipt in previous.items()}
+        return {
+            "boundary": CANDIDATE_BOUNDARY,
+            "version": 1,
+            "store": str(store.absolute()),
+            "members": ["AAA", "BBB"],
+            "policy": load_authorized_policy().as_report_object(),
+            "computation_revision": COMPUTATION_REVISION,
+            "receipt_generations": {name: index["symbols"][name]["sha256"] for name in previous},
+            "pricing_generations": {name: receipt["source_sha256"] for name, receipt in previous.items()},
+            "baseline_receipts": previous,
+            "baseline_boundaries": boundaries,
+            "candidate_receipts": {"AAA": copy.deepcopy(previous["AAA"])},
+            "candidate_boundaries": {"AAA": {}},
+            "unchanged_sources": {"BBB": index["symbols"]["BBB"]["sha256"]},
+            "comparison": {"comparison": {"mapping_corrections": {}, "candidate_partition_complete": True}},
+            "review": {
+                "version": 1,
+                "status": "approved",
+                "conclusion": "One completed output with an unchanged selected peer.",
+            },
+        }
+
+    def test_disjoint_completed_labels_rebind_without_mutating_baseline_or_replanning(self):
+        from libs.alpaca_lineage_build import dated_labels, duplicate_assignments, label_updates
+
+        with fixture() as case:
+            store = seed_group(case)
+            value = self.mixed(store)
+            baseline = label_updates.stamp(
+                value["baseline_receipts"],
+                {name: receipt["evidence"] for name, receipt in value["baseline_receipts"].items()},
+                ({}, []),
+            )
+            value["baseline_receipts"] = baseline
+            candidate = copy.deepcopy(baseline["AAA"])
+            kind = next(iter(candidate["boundaries"]))
+            document = copy.deepcopy(value["baseline_boundaries"]["AAA"][kind])
+            document["new_prepared_artifact"] = True
+            generation = storage.document_digest(document)
+            candidate["boundaries"][kind] = {**candidate["boundaries"][kind], "sha256": generation}
+            candidate["assignment_handoffs"][kind] = assignment_handoff.produce(document, generation)
+            value["candidate_receipts"] = {"AAA": candidate}
+            value["candidate_boundaries"] = {"AAA": {kind: document}}
+            before = copy.deepcopy(baseline)
+            with (
+                patch.object(dated_labels, "plan", side_effect=AssertionError("completed labels replayed")),
+                patch.object(
+                    duplicate_assignments,
+                    "bind_retained_labels",
+                    wraps=duplicate_assignments.bind_retained_labels,
+                ) as bind,
+            ):
+                accepted = prepared_recovery.accept_candidate(value, store)
+            self.assertEqual(1, bind.call_count)
+            self.assertEqual(before, baseline)
+            self.assertIsNot(baseline["BBB"], accepted.prepared.receipts["BBB"])
+            assignments = {name: receipt["boundaries"] for name, receipt in accepted.prepared.receipts.items()}
+            for name, receipt in accepted.prepared.receipts.items():
+                self.assertEqual(assignments, receipt["dated_label_completion"]["assignments"])
+                self.assertEqual(baseline[name]["dated_label_plan"], receipt["dated_label_plan"])
+                self.assertEqual(baseline[name]["correlation_policy"], receipt["correlation_policy"])
+            invalid = copy.deepcopy(value)
+            public_id = candidate["identity_memberships"][0]["security_id"]
+            invalid["candidate_receipts"]["AAA"]["dated_label_plan"]["reasons"] = [{"public_id": public_id}]
+            with self.assertRaisesRegex(ValueError, "intersects"):
+                prepared_recovery.accept_candidate(invalid, store)
+
+    def test_borrowed_peer_and_accepted_selection_keep_completed_provenance(self):
+        from libs.alpaca_lineage_build.correlation_policy import load_policy
+        from libs.alpaca_lineage_build.retained_recovery import RECOVERY_BOUNDARY, accept_selection
+        from libs.alpaca_lineage_debug.policy import DEFAULT_POLICY
+
+        with fixture() as case:
+            store = seed_group(case)
+            value = self.mixed(store)
+            peer = value["baseline_receipts"]["BBB"]
+            peer["correlation_policy"] = load_policy(
+                DEFAULT_POLICY.with_name("alpaca_security_correlation_v107_legacy_policy.yaml")
+            ).provenance()
+            peer["versions"] = {
+                **peer["versions"],
+                "correlation": 107,
+                "correlation_policy_sha256": peer["correlation_policy"]["semantic_sha256"],
+            }
+            accepted = accept_selection(
+                {
+                    "schema_version": 1,
+                    "boundary": RECOVERY_BOUNDARY,
+                    "store": value["store"],
+                    "correlation_policy_sha256": value["policy"]["semantic_sha256"],
+                    "groups": [
+                        {
+                            "members": value["members"],
+                            "pricing_generations": value["pricing_generations"],
+                            "receipt_generations": value["receipt_generations"],
+                        }
+                    ],
+                },
+                store,
+            )
+            with (
+                patch.object(
+                    prepared_recovery, "accept_selection", side_effect=AssertionError("scope accepted again")
+                ),
+                patch.object(
+                    assignment_handoff,
+                    "_valid_run",
+                    side_effect=AssertionError("borrowed choices checked again"),
+                ),
+            ):
+                selected = prepared_recovery.accept_candidate(value, store, selection=accepted)
+            self.assertIs(peer, selected.prepared.receipts["BBB"])
+            self.assertEqual(107, selected.prepared.receipts["BBB"]["versions"]["correlation"])
+            self.assertEqual({}, selected.prepared.boundaries["BBB"])
+            self.assertEqual(("BBB",), selected.prepared.unchanged_sources)
+            for field in ("unchanged_sources", "pricing_generations", "receipt_generations"):
+                altered = copy.deepcopy(value)
+                altered[field]["BBB"] = "a" * 64
+                with self.assertRaises(RuntimeError):
+                    prepared_recovery.accept_candidate(altered, store, selection=accepted)
+            altered = copy.deepcopy(value)
+            altered["candidate_receipts"]["BBB"] = peer
+            with self.assertRaises(RuntimeError):
+                prepared_recovery.accept_candidate(altered, store, selection=accepted)
+
+    def test_borrowed_peer_journal_restart_and_retry_preserve_its_decisions(self):
+        from libs.alpaca_lineage_build import research_admission
+        from libs.alpaca_lineage_build.correlation_policy import load_policy
+        from libs.alpaca_lineage_debug.policy import DEFAULT_POLICY
+
+        class Interrupted(BaseException):
+            pass
+
+        with fixture() as case:
+            store = seed_group(case)
+            value = self.mixed(store)
+            peer = value["baseline_receipts"]["BBB"]
+            peer["correlation_policy"] = load_policy(
+                DEFAULT_POLICY.with_name("alpaca_security_correlation_v107_legacy_policy.yaml")
+            ).provenance()
+            peer["versions"] = {
+                **peer["versions"],
+                "correlation": 107,
+                "correlation_policy_sha256": peer["correlation_policy"]["semantic_sha256"],
+            }
+            peer["research_admission"] = {"legacy": "inspectable completed provenance"}
+            # Install the synthetic retained peer fixture under its actual old
+            # provenance before selecting the mixed prepared operation.
+            root = store / "end_of_day/lineage"
+            index = storage.read_index(root)
+            generation = storage.document_digest(peer)
+            storage.atomic_json(root / "BBB/lineage.manifest.json", peer, compare=False)
+            storage._update_index(
+                root,
+                {
+                    "BBB": {
+                        **index["symbols"]["BBB"],
+                        "sha256": generation,
+                        "correlation_policy": peer["correlation_policy"],
+                        "versions": peer["versions"],
+                    }
+                },
+            )
+            value["receipt_generations"]["BBB"] = generation
+            value["unchanged_sources"]["BBB"] = generation
+            path = self.save(store, value)
+            selection = load_selection(path, store)
+            with (
+                self.no_replay(),
+                patch.object(storage, "_install", side_effect=Interrupted),
+                patch.object(
+                    research_admission,
+                    "require_canonical_applicability",
+                    side_effect=AssertionError("closed peer provenance reopened"),
+                ),
+            ):
+                with self.assertRaises(Interrupted):
+                    recover(store, None, selection=selection)
+            selection = load_selection(path, store)
+            with self.no_replay():
+                result = recover(store, None, selection=selection)
+            self.assertTrue(result["complete"], result)
+            root = store / "end_of_day/lineage"
+            current = storage.read_receipt(root, "BBB", storage.read_index(root))
+            for field in (
+                "correlation_policy",
+                "versions",
+                "boundaries",
+                "identity_memberships",
+                "serving_ownership",
+                "research_admission",
+            ):
+                self.assertEqual(peer[field], current[field])
+            selection = load_selection(path, store)
+            with (
+                self.no_replay(),
+                patch.object(pipeline, "_current_sources", side_effect=AssertionError("completed peer reread")),
+                patch.object(storage, "publish", side_effect=AssertionError("completed group republished")),
+            ):
+                again = recover(store, None, selection=selection)
+            self.assertEqual(1, again["previously_completed_groups"])
+
     def save(self, store, value):
         path = store.parent / "prepared.json"
         path.write_text(json.dumps(value))

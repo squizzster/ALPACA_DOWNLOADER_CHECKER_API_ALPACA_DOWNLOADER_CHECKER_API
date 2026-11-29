@@ -1,6 +1,7 @@
 """New market facts preserve completed unrelated retained policy handoffs."""
 
 from copy import deepcopy
+from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -35,6 +36,7 @@ from libs.alpaca_lineage_build.correlation_policy_contract import (
     RETAINED_V104_SEMANTIC_SHA256,
     RETAINED_V105_SEMANTIC_SHA256,
     RETAINED_V106_SEMANTIC_SHA256,
+    RETAINED_V107_SEMANTIC_SHA256,
 )
 
 
@@ -108,6 +110,9 @@ class MarketPolicyCompatibilityTests(TestCase):
     def test_unchanged_v106_publication_keeps_provenance_without_upstream_replay(self):
         self.unchanged(106, RETAINED_V106_SEMANTIC_SHA256)
 
+    def test_unchanged_v107_publication_keeps_provenance_without_upstream_replay(self):
+        self.unchanged(107, RETAINED_V107_SEMANTIC_SHA256)
+
     def unchanged(self, version, semantic):
         with fixture() as case:
             root = case.store / "end_of_day/lineage"
@@ -131,6 +136,8 @@ class MarketPolicyCompatibilityTests(TestCase):
             storage._update_index(root, {"AAA": entry})
             self.assertTrue(reusable_decision(receipt))
             with (
+                patch.object(Path, "iterdir", side_effect=AssertionError("planning crawled the store")),
+                patch.object(Path, "rglob", side_effect=AssertionError("planning crawled the store")),
                 patch.object(
                     storage, "read_receipt", side_effect=AssertionError("receipt reopened to select work")
                 ),

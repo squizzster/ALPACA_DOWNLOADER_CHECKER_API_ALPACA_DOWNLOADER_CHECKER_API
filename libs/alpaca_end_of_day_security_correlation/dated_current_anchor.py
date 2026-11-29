@@ -14,6 +14,7 @@ from .name_change import (
     _traded_price,
 )
 from .occupancy_anchor import positive_occupancy_action_date
+from .split_source_candidate import IndependentPeerSplitBounds, separate_spinoff_components
 from .terminal_episode import has_informative_trading, has_prolonged_carry_forward
 from .uuid_lineage import IDENTITY_PRESERVING_SPLIT_EDGE_TYPES
 
@@ -107,7 +108,18 @@ def _separate_unit_components(lineage, actions, symbol, current, first, overlapp
 
 
 def current_anchor_bounds(
-    symbol, lineage, source, sessions, current, edges, work_items, informative, evidence_issues, complete_sources
+    symbol,
+    lineage,
+    source,
+    sessions,
+    current,
+    edges,
+    work_items,
+    informative,
+    evidence_issues,
+    complete_sources,
+    *,
+    independent_split_peers=False,
 ):
     """Date the later source without extending the evidence into the disputed prefix."""
     rivals = _known_owners(lineage, symbol) - {current["id"]}
@@ -151,10 +163,18 @@ def current_anchor_bounds(
         for _, _, days in work
         if days and bisect_left(days, first) < bisect_right(days, sessions[-1])
     }
-    if overlapping and overlapping != _separate_unit_components(
-        lineage, actions, symbol, current, first, overlapping
-    ):
-        return None
+    candidate_peers = False
+    if overlapping:
+        separate = _separate_unit_components(lineage, actions, symbol, current, first, overlapping)
+        if overlapping != separate:
+            if not independent_split_peers or predecessor is None:
+                return None
+            separate |= separate_spinoff_components(
+                lineage, actions, symbol, current, first, end, overlapping - separate, predecessor, edges
+            )
+            if overlapping != separate:
+                return None
+            candidate_peers = True
     raw = next(download.rows for download, item, _ in work_items if item["adjustment"] == "raw")
     if not (_traded_price(raw[position]) and _traded_price(raw[-1])) or (
         not informative
@@ -164,4 +184,5 @@ def current_anchor_bounds(
     expected = expected_market_session_coverage(first.isoformat(), source["request_to"])
     if tuple(day.isoformat() for day in sessions[position:]) != expected.session_dates:
         return None
-    return first.isoformat(), sessions[-1].isoformat(), cusip, action_id
+    bounds = first.isoformat(), sessions[-1].isoformat(), cusip, action_id
+    return IndependentPeerSplitBounds(*bounds) if candidate_peers else bounds

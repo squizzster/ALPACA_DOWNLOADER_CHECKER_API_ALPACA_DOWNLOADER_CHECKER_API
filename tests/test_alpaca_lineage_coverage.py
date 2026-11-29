@@ -163,7 +163,14 @@ class CoverageTests(unittest.TestCase):
             # The metadata-only reader did not change this completed coverage decision.
             old = {
                 **first,
-                "implementation_binding": {**first["implementation_binding"], "lineage_runtime": 133},
+                "debug_version": 28,
+                "implementation_binding": {
+                    **first["implementation_binding"],
+                    "debug": 28,
+                    "policy_lab": 27,
+                    "correlation_runtime": 114,
+                    "lineage_runtime": 133,
+                },
             }
             saved.write_text(json.dumps(old))
             carried = request(reuse_report=str(saved))

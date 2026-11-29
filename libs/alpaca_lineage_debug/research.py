@@ -49,10 +49,20 @@ def held_selection(index, group):
 
 
 def evaluate_group(
-    store, seed, policy, index, group, maximum, control_policy=None, screen_record=None, accepted_store=None
+    store,
+    seed,
+    policy,
+    index,
+    group,
+    maximum,
+    control_policy=None,
+    screen_record=None,
+    accepted_store=None,
+    *,
+    completed_callback=None,
 ):
-    # Keep materialized inputs local to one call, including its exception path.
-    # The returned comparison and failure strings retain no pricing objects.
+    # By default materialized inputs stay local. An explicit callback can retain
+    # completed paired frames for a subsequent candidate in this operation.
     require_generic_policy(policy)
     require_generic_policy(control_policy)
     extra = {} if screen_record is None else {"held_receipts": screen_record["receipts"]}
@@ -88,7 +98,15 @@ def evaluate_group(
         if control_policy is not None:
             from .paired import evaluate
 
-            return evaluate(store, seed, policy, control_policy, selected, maximum)
+            return evaluate(
+                store,
+                seed,
+                policy,
+                control_policy,
+                selected,
+                maximum,
+                completed_callback=completed_callback,
+            )
         return _compare_loaded_group(store, seed, policy, selected, max_differences=maximum)
 
 
@@ -125,6 +143,7 @@ def run(
     screen_report=None,
     reuse_report=None,
     metadata_handoff=None,
+    completed_callback=None,
 ):
     require_generic_policy(policy)
     require_generic_policy(control_policy)
@@ -264,9 +283,9 @@ def run(
                 control_policy,
                 screened.get(group),
                 accepted_store,
+                completed_callback=completed_callback,
             )
-            # Each group releases its materialized histories here. Only compact
-            # comparison/trace records survive; no unpublished handoff is saved.
+            # Only an explicit callback retains a group's completed frames.
             results.append(report)
         except (RuntimeError, ValueError, OSError) as error:
             failures.append({"group": list(group), "error": failure(error)})

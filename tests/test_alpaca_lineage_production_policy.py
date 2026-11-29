@@ -213,6 +213,8 @@ class ProductionPolicyAuthorizationTests(TestCase):
         }
 
         def evaluate(policy):
+            from libs.alpaca_end_of_day_security_correlation.row_correlation import row_correlation_rule_order
+
             reports = policy_engine.evaluate_policy(
                 Path("/unused-policy-store"),
                 inputs_for(
@@ -224,15 +226,33 @@ class ProductionPolicyAuthorizationTests(TestCase):
             )
             for report in reports.values():
                 self.assertEqual(
+                    row_correlation_rule_order(rules=policy.row_rules), report.pop("row_correlation_rule_order")
+                )
+                self.assertEqual(
                     {"version": 1, "certificates": [], "issues": []}
                     if policy.implementation_correlation_version >= 81
                     else None,
                     report.pop("sourced_rename_membership"),
                 )
-            return {
-                symbol: {key: value for key, value in report.items() if key != "correlation_policy"}
-                for symbol, report in reports.items()
-            }
+
+            def without_rule_positions(value):
+                if isinstance(value, list):
+                    return [without_rule_positions(item) for item in value]
+                if isinstance(value, dict):
+                    return {
+                        key: {"name": item["name"]}
+                        if key == "correlation_rule"
+                        else without_rule_positions(item)
+                        for key, item in value.items()
+                    }
+                return value
+
+            return without_rule_positions(
+                {
+                    symbol: {key: value for key, value in report.items() if key != "correlation_policy"}
+                    for symbol, report in reports.items()
+                }
+            )
 
         current = load_authorized_policy()
         frozen = load_policy(V59_POLICY)

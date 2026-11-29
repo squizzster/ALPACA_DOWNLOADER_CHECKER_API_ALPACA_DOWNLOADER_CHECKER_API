@@ -491,9 +491,9 @@ def _compare_loaded_group(
     reports, mapping_corrections = select_observations(
         inputs, reports, correlation_version=policy.implementation_correlation_version
     )
-    candidate_boundaries = {}
+    candidate_receipts, candidate_boundaries = {}, {}
     for symbol, view in inputs.items():
-        _, candidate_boundaries[symbol] = make_publication(
+        candidate_receipts[symbol], candidate_boundaries[symbol] = make_publication(
             view,
             evidence[symbol],
             reports[symbol],
@@ -552,6 +552,7 @@ def _compare_loaded_group(
             raw_reports=raw_reports,
             refinement_evidence=raw_evidence,
             candidate_boundaries=candidate_boundaries,
+            candidate_receipts=candidate_receipts,
             evidence=evidence,
         )
     return {

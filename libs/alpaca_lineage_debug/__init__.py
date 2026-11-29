@@ -1,6 +1,6 @@
 """Read-only lineage research and visibility; production publication is separate."""
 
-VERSION = 28
+VERSION = 29
 SCHEMA_VERSION = 1
 
 
@@ -23,6 +23,17 @@ def accept_report(value, operation, *, allow_previous=False):
     binding = implementation_binding()
     bindings = [binding]
     current = tuple(binding[name] for name in ("debug", "policy_lab", "correlation_runtime", "lineage_runtime"))
+    if (allow_previous or operation == "coverage") and current == (29, 28, 115, 137):
+        # Frozen baseline admission and retained constructed outputs do not
+        # change an applicable completed comparison or coverage decision.
+        binding = {**binding, "policy_lab": 27}
+        bindings.append(binding)
+        current = (29, 27, 115, 137)
+    if (allow_previous or operation == "coverage") and current == (29, 27, 115, 137):
+        # Completed comparisons retain their recorded control policy.
+        binding = {**binding, "debug": 28, "correlation_runtime": 114, "lineage_runtime": 136}
+        bindings.append(binding)
+        current = (28, 27, 114, 136)
     if (allow_previous or operation == "coverage") and current == (28, 27, 114, 136):
         # Historical listing metadata is independent of accepted ownership comparisons.
         binding = {**binding, "lineage_runtime": 135}

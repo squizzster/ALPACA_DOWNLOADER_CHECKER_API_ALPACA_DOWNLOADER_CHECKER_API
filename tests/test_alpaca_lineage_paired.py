@@ -10,8 +10,8 @@ import yaml
 
 from alpaca_end_of_day import LineageDebugError
 from libs.alpaca_lineage_build import storage
-from libs.alpaca_lineage_debug import paired
-from libs.alpaca_lineage_debug.policy import DEFAULT_POLICY
+from libs.alpaca_lineage_debug import paired, research
+from libs.alpaca_lineage_debug.policy import DEFAULT_POLICY, load_policy
 from libs.alpaca_lineage_policy_lab import comparison
 
 
@@ -40,6 +40,26 @@ class PairedImpactTests(unittest.TestCase):
         self.assertEqual(normalize.call_count, 4)
         self.assertEqual(report["summary"]["different_groups"], 0)
         self.assertTrue(all(group["control_correlation_reused"] for group in report["groups"]))
+
+    def test_explicit_callback_retains_completed_control_and_selected_payloads(self):
+        held = []
+        with patch.object(comparison, "correlate", wraps=comparison.correlate) as producer:
+            report = research.run(
+                self.store,
+                load_policy(self.policy),
+                ["GOOG"],
+                control_policy=load_policy(DEFAULT_POLICY),
+                completed_callback=held.append,
+            )
+        self.assertTrue(report["execution_complete"], report)
+        self.assertEqual(1, producer.call_count)
+        self.assertEqual(1, len(held))
+        continuation = held[0]
+        self.assertIs(continuation["result"], report["groups"][0])
+        self.assertIs(continuation["control_frame"], continuation["control"]["candidate"])
+        self.assertEqual(continuation["control_frame"]["counts"], continuation["candidate_frame"]["counts"])
+        self.assertIn("GOOG", continuation["selected"]["inputs"])
+        self.assertIn("GOOG", continuation["control"]["reports"])
 
     def test_stored_drift_does_not_become_candidate_impact(self):
         original = comparison._group_dimensions

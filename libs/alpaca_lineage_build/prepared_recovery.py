@@ -17,7 +17,7 @@ from .assignment_handoff import accept_observation_choices, selected
 from .continuation import validate_handoff
 from .contract import COMPUTATION_REVISION, LineageError, document_digest
 from .correlation_policy_contract import valid_sha256
-from .retained_recovery import RECOVERY_BOUNDARY, accept_selection
+from .retained_recovery import RECOVERY_BOUNDARY, RecoverySelection, accept_selection
 
 CANDIDATE_BOUNDARY = "alpaca_retained_candidate_handoff"
 CANDIDATE_VERSION = 1
@@ -32,6 +32,7 @@ class PreparedCandidate:
     assignments: dict
     observations: object = None
     execution_sha256: str | None = None
+    unchanged_sources: tuple = ()
 
 
 _ASSERTED_OUTPUTS = (
@@ -93,7 +94,7 @@ def require_assertion_free_outputs(receipts, previous, policy):
         raise LineageError(str(error)) from error
 
 
-def accept_candidate(value, store):
+def accept_candidate(value, store, *, selection=None):
     """Accept saved output and its completed review, without replaying the lab."""
     policy = value.get("policy")
     review = value.get("review")
@@ -111,22 +112,34 @@ def accept_candidate(value, store):
         or not review["conclusion"]
     ):
         raise LineageError("prepared candidate requires a complete approved review and production policy")
-    selection = accept_selection(
-        {
-            "schema_version": 1,
-            "boundary": RECOVERY_BOUNDARY,
-            "store": value.get("store"),
-            "correlation_policy_sha256": policy.get("semantic_sha256"),
-            "groups": [
-                {
-                    "members": value.get("members"),
-                    "pricing_generations": value.get("pricing_generations"),
-                    "receipt_generations": value.get("receipt_generations"),
-                }
-            ],
-        },
-        store,
-    )
+    scope = {
+        "schema_version": 1,
+        "boundary": RECOVERY_BOUNDARY,
+        "store": value.get("store"),
+        "correlation_policy_sha256": policy.get("semantic_sha256"),
+        "groups": [
+            {
+                "members": value.get("members"),
+                "pricing_generations": value.get("pricing_generations"),
+                "receipt_generations": value.get("receipt_generations"),
+            }
+        ],
+    }
+    if selection is None:
+        selection = accept_selection(scope, store)
+    elif (
+        not isinstance(selection, RecoverySelection)
+        or selection.store != Path(store).absolute()
+        or str(selection.store) != value.get("store")
+        or selection.policy_sha256 != policy.get("semantic_sha256")
+        or len(selection.groups) != 1
+        or (
+            list(selection.groups[0].members) != value.get("members")
+            or selection.groups[0].pricing != value.get("pricing_generations")
+            or selection.groups[0].receipts != value.get("receipt_generations")
+        )
+    ):
+        raise LineageError("accepted recovery selection does not match prepared output")
     group = selection.groups[0]
     preparation = value.get("preparation")
     execution = None
@@ -151,20 +164,60 @@ def accept_candidate(value, store):
         value.get("candidate_boundaries"),
         value.get("baseline_receipts"),
     )
-    if any(
-        not isinstance(items, dict) or items.keys() != group.receipts.keys()
-        for items in (receipts, boundaries, previous)
+    unchanged = value.get("unchanged_sources", {})
+    if (
+        not isinstance(unchanged, dict)
+        or not unchanged.keys() <= group.receipts.keys()
+        or any(generation != group.receipts[name] for name, generation in unchanged.items())
+    ):
+        raise LineageError("borrowed peer does not match its selected receipt generation")
+    changed = group.receipts.keys() - unchanged.keys()
+    if (
+        not changed
+        or not isinstance(previous, dict)
+        or previous.keys() != group.receipts.keys()
+        or any(not isinstance(items, dict) or items.keys() != changed for items in (receipts, boundaries))
     ):
         raise LineageError("prepared candidate output does not cover its selected sources")
     require_assertion_free_outputs(receipts, previous, policy)
+    receipts = {**receipts, **{name: previous[name] for name in unchanged}}
+    boundaries = {**boundaries, **{name: {} for name in unchanged}}
+    assignments = {name: receipt["boundaries"] for name, receipt in receipts.items()}
+    if any(
+        receipt.get("dated_label_completion") is not None
+        and receipt["dated_label_completion"].get("assignments") != assignments
+        for receipt in receipts.values()
+    ):
+        from .duplicate_assignments import bind_retained_labels
+
+        # A completed disjoint label plan still applies to these new assignment
+        # references. Its owner rebinds the group once, without choosing labels.
+        # Keep the original baseline objects and every peer decision untouched.
+        receipts = {name: dict(receipt) for name, receipt in receipts.items()}
+        affected_ids = {
+            member["security_id"]
+            for name in changed
+            for receipt in (receipts[name], previous[name])
+            for member in receipt.get("identity_memberships", ())
+        }
+        bind_retained_labels(receipts, affected_ids)
     comparison = value.get("comparison", {}).get("comparison", {})
     if comparison.get("mapping_corrections") != {} or comparison.get("candidate_partition_complete") is not True:
         raise LineageError("prepared candidate requires completed assignments and no pricing correction")
     provenance = {
-        key: policy[key] for key in receipts[group.seed].get("correlation_policy", {}) if key in policy
+        key: policy[key] for key in receipts[min(changed)].get("correlation_policy", {}) if key in policy
     }
     for name, receipt in receipts.items():
         old = previous[name]
+        if name in unchanged:
+            # Borrow the selected completed receipt, not a copied candidate
+            # pretending that these rows passed through the newer rules.
+            if old.get("symbol") != name or old.get("source_sha256") != group.pricing[name]:
+                raise LineageError(f"{name}: borrowed peer has a different selected source")
+            from .research_admission import _restore_choices
+
+            _restore_choices(receipt)
+            continue
         if (
             receipt.get("symbol") != name
             or receipt.get("source_sha256") != group.pricing[name]
@@ -213,7 +266,14 @@ def accept_candidate(value, store):
     return replace(
         selection,
         prepared=PreparedCandidate(
-            receipts, boundaries, previous, provenance, accepted, observations, execution
+            receipts,
+            boundaries,
+            previous,
+            provenance,
+            accepted,
+            observations,
+            execution,
+            tuple(sorted(unchanged)),
         ),
     )
 
@@ -244,12 +304,28 @@ def _install_prepared_group(selection, group, context, root, index, sources, *, 
     receipts, boundaries = effects["receipts"], effects["boundaries"]
     if work_policy is not None and "stamp" not in effects:
         effects["stamp"] = work_policy.stamp(receipts, sources)
+    if prepared.unchanged_sources and "publication_selection" not in effects:
+        # The installer owns these new bookkeeping wrappers. Carry their exact
+        # objects into storage instead of comparing accepted peer decisions again.
+        effects["publication_selection"] = replace(selection, prepared=replace(prepared, receipts=receipts))
     if "published" not in effects:
         if progress:
             progress("lineage_publication", {"symbols": sorted(receipts), "prepared_decision": True})
         try:
             storage.publish(
-                store, root, index, receipts, boundaries, {}, previous=prepared.previous, sources=sources
+                store,
+                root,
+                index,
+                receipts,
+                boundaries,
+                {},
+                previous=prepared.previous,
+                sources=sources,
+                **(
+                    {"prepared_selection": effects["publication_selection"]}
+                    if prepared.unchanged_sources
+                    else {}
+                ),
             )
         except BaseException:
             # This newly attempted publication may have installed a frozen
@@ -326,10 +402,15 @@ def publish_prepared(selection, context, *, progress=None, accepted_inputs=None,
             k: v for k, v in prepared.policy.items() if k != "file_sha256"
         }:
             raise LineageError("prepared recovery policy changed from accepted comparison")
-        if any(receipt.get("research_admission") is not None for receipt in prepared.receipts.values()):
+        fresh_receipts = {
+            name: receipt
+            for name, receipt in prepared.receipts.items()
+            if name not in prepared.unchanged_sources
+        }
+        if any(receipt.get("research_admission") is not None for receipt in fresh_receipts.values()):
             from .research_admission import require_canonical_applicability
 
-            require_canonical_applicability(prepared, context.accept_ruleset())
+            require_canonical_applicability(replace(prepared, receipts=fresh_receipts), context.accept_ruleset())
         with storage.publication_lock(root):
             index = context.select_index(root)
         pending, completed = selection.select(index)

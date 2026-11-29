@@ -18,6 +18,7 @@ from libs.alpaca_serving_catalogue.contract import CatalogueError
 from libs.common.store_lock import StoreBusyError, operation_lock
 
 from . import CatalogChangedError, ReaderBusyError, StandaloneReaderError
+from ._online_price_spans import entirely_missing
 from .standalone import _date
 
 
@@ -36,6 +37,12 @@ def selection(data, public_ids, start, end):
     for public_id, security in sorted(securities.items()):
         if (start is not None and security.last_session < start) or (
             end is not None and security.first_session > end
+        ):
+            continue
+        if entirely_missing(
+            max(start or security.first_session, security.first_session),
+            min(end or security.last_session, security.last_session),
+            security.unresolved_missing_sessions,
         ):
             continue
         selected[public_id] = security

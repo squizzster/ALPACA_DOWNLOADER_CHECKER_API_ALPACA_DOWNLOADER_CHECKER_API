@@ -18,6 +18,7 @@ Requires Unix, Python 3.11, `flock` and `America/New_York` timezone data. Acquis
 - [Export formats](docs/exports.md) — metadata JSON Lines, CSV, Parquet, daily events and the optional offline Parquet audit.
 - [Standalone Bloodhound converter](bloodhound_app/README.md) — inputs, adjustment arithmetic, Parquet schema and partial publication.
 - [Business-equity baseline](IS_ELIGIBLE_LISTED_BUSINESS_EQUITY/README.md) — resolved IDs and group evidence for subsequent eligibility assessment.
+- [CIK lookup trial](cik_look_up_system/README.md) — current and historical batch lists from completed metadata exports, with cached Massive lookups and rate limits.
 
 ## Understand and change the system
 
