@@ -11,8 +11,10 @@ from urllib.parse import parse_qs
 import super_batch
 from batch_execute import State, interpret_page
 from historical_plan import session_windows
+from incremental_plan import ensure_incremental_plan
 from lookup import ORIGIN, ROOT, atomic_json, batch_request_for, cache_name
 from meta_plan import digest, export_binding
+from observation_store import ObservationStore
 from seek_execute import advance, comparison, dated_cursor, execute, seek_request
 from super_batch import clear_response_caches
 from super_plan import compile_plan, ensure_plan
@@ -22,7 +24,13 @@ from test_meta_batch import MANIFEST, FakeClient, match, record
 
 def selected(rows=(), active=(), size=400):
     plan = compile_plan(MANIFEST, SESSIONS[-1], session_windows(rows, SESSIONS), active, size)
-    return {"selector": {"manifest": MANIFEST}, "plan": plan, "plan_id": digest(plan)}
+    return {
+        "schema": "cik.super_plan_handoff",
+        "version": 2,
+        "selector": {"manifest": MANIFEST},
+        "plan": plan,
+        "plan_id": digest(plan),
+    }
 
 
 class SuperBatchTests(unittest.TestCase):
@@ -121,6 +129,163 @@ class SuperBatchTests(unittest.TestCase):
             next(r["observation"]["disposition"] for r in rows if r["range"]["ticker"] == "B"),
             "ticker_not_returned",
         )
+
+    def test_incremental_plan_carries_known_cik_and_queries_only_pending_sections(self):
+        base = selected([security("A"), security("B")])
+        by_ticker = {row["ticker"]: row for row in base["plan"]["ranges"]}
+        binding = export_binding(MANIFEST)
+        prior = self.root / "prior"
+        observations = []
+        for ticker, cik, disposition in (
+            ("A", "0000000123", "cik_found"),
+            ("B", None, "matched_without_cik"),
+        ):
+            day = by_ticker[ticker]["eligible_first_session"]
+            request = batch_request_for([ticker], session=day)
+            provider = match(ticker) if cik else {"ticker": ticker, "active": True}
+            observations.append(
+                {
+                    "range": by_ticker[ticker],
+                    "observation": {
+                        "ticker": ticker,
+                        "query_date": day,
+                        "cik": cik,
+                        "cik_candidates": [cik] if cik else [],
+                        "disposition": disposition,
+                        "provider_matches": [provider],
+                        "retrieved_at": "2026-11-28T00:00:00Z",
+                        "request": request,
+                        "requests": [request],
+                        "cache_file": cache_name(request),
+                        "cache_files": [cache_name(request)],
+                    },
+                }
+            )
+        atomic_json(
+            prior / "summary.json",
+            {
+                "schema": "cik.seek_execution",
+                "version": 2,
+                "plan_id": "prior",
+                "metadata_export": binding,
+                "complete": True,
+                "failure": None,
+                "completed_ranges": 2,
+                "counts": {"cik_found": 1, "matched_without_cik": 1},
+                "files": {"results": "results.json"},
+            },
+        )
+        atomic_json(
+            prior / "results.json",
+            {
+                "schema": "cik.range_observations",
+                "version": 2,
+                "plan_id": "prior",
+                "metadata_export": binding,
+                "results": observations,
+            },
+        )
+        manifest = self.root / "manifest.json"
+        atomic_json(manifest, MANIFEST)
+        database = self.root / "state" / "cik_observations.sqlite3"
+        with ObservationStore(database) as store:
+            store.import_run(prior, manifest)
+
+        incremental, path, reused = ensure_incremental_plan(base, database=database, root=self.root)
+        self.assertFalse(reused)
+        self.assertEqual(incremental["plan"]["carried_range_count"], 1)
+        self.assertEqual(incremental["plan"]["http_selected_range_count"], 1)
+        self.assertEqual(incremental["plan"]["batches"][0]["tickers"], ["B"])
+        with (
+            patch("incremental_plan.ObservationStore", side_effect=AssertionError("SQLite boundary reopened")),
+            patch("incremental_plan.compile_batches", side_effect=AssertionError("accepted plan recalculated")),
+        ):
+            repeated, repeated_path, reused = ensure_incremental_plan(base, database=database, root=self.root)
+        self.assertTrue(reused)
+        self.assertEqual((repeated, repeated_path), (incremental, path))
+
+        request = incremental["plan"]["batches"][0]["request"]
+        summary, output, client = self.run_plan(
+            incremental,
+            {request: record(request, [match("B", "456")])},
+        )
+        self.assertTrue(summary["complete"])
+        self.assertEqual(summary["carried_ranges"], 1)
+        self.assertEqual(summary["http_selected_ranges"], 1)
+        self.assertEqual(client.requests, [request])
+        self.assertEqual(summary["counts"], {"cik_found": 2})
+        with ObservationStore(database) as store:
+            imported = store.import_run(output, manifest, plan_handoff=path)
+            self.assertEqual(imported["distinct_range_links"], 2)
+            self.assertEqual(len(store.lookup("A")[0]["lineage_links"]), 2)
+        super_batch.require_complete_sql_projection(summary, imported)
+
+    def test_all_carried_plan_completes_without_http_and_rejects_overlapping_scope(self):
+        base = selected([security("A")])
+        selected_range = base["plan"]["ranges"][0]
+        day = selected_range["eligible_first_session"]
+        observed = {
+            "ticker": "A",
+            "query_date": day,
+            "cik": "0000000123",
+            "cik_candidates": ["0000000123"],
+            "disposition": "cik_found",
+            "provider_matches": [match("A")],
+            "retrieved_at": "2026-11-28T00:00:00Z",
+        }
+        plan = {
+            **base["plan"],
+            "carried_range_count": 1,
+            "http_selected_range_count": 0,
+            "batches": [],
+        }
+        carry = {
+            "schema": "cik.current_cik_carry_selection",
+            "version": 1,
+            "carried_observations": [
+                {
+                    "range_id": selected_range["range_id"],
+                    "observation_id": 1,
+                    "query_date": day,
+                    "cik": "0000000123",
+                    "result_digest": "accepted",
+                    "observation": observed,
+                }
+            ],
+        }
+        handoff = {
+            **base,
+            "plan": plan,
+            "plan_id": "all-carried",
+            "carry_id": "accepted",
+            "carry_selection": carry,
+        }
+        summary, output = execute(
+            handoff,
+            root=self.root,
+            client_factory=lambda state: self.fail("all-carried plan opened HTTP"),
+            on_progress=lambda message: None,
+        )
+        self.assertTrue(summary["complete"])
+        self.assertEqual(summary["network_attempts_total"], 0)
+        self.assertEqual(summary["counts"], {"cik_found": 1})
+        self.assertEqual(
+            json.loads((output / "results.json").read_text())["results"][0]["observation"], observed
+        )
+
+        invalid = {
+            **handoff,
+            "plan_id": "overlap",
+            "plan": {**plan, "batches": base["plan"]["batches"]},
+        }
+        rejected, _ = execute(
+            invalid,
+            root=self.root,
+            client_factory=lambda state: self.fail("invalid carry scope opened HTTP"),
+            on_progress=lambda message: None,
+        )
+        self.assertFalse(rejected["complete"])
+        self.assertIn("do not partition", rejected["failure"]["message"])
 
     def test_split_boundary_resume_keeps_ambiguity_and_never_repeats_first_fragment(self):
         handoff = selected([security(ticker) for ticker in ("A", "B", "Z")])
@@ -350,7 +515,7 @@ class SuperBatchTests(unittest.TestCase):
                 "source_selection": MANIFEST["selection"],
                 "exported_identity_count": 2,
                 "last_session": SESSIONS[-1],
-                "securities": [{"public_id": "new", "ticker": "NOW"}],
+                "securities": [{"public_id": "new", "ticker": "NOW", "first_session": SESSIONS[0]}],
             },
         )
         with patch("super_plan.windows_from_export", side_effect=AssertionError("accepted selection repeated")):
@@ -391,6 +556,11 @@ class SuperBatchTests(unittest.TestCase):
             patch.object(super_batch, "ROOT", self.root),
             patch.object(super_batch, "export_selector", return_value=(self.root / "manifest.json", MANIFEST)),
             patch.object(super_batch, "ensure_plan", return_value=(handoff, self.root / "plan.json", True)),
+            patch.object(
+                super_batch,
+                "ensure_incremental_plan",
+                side_effect=AssertionError("fresh run selected current-CIK carries"),
+            ),
             patch.object(super_batch, "clear_response_caches", side_effect=reset),
             patch.object(super_batch, "execute", side_effect=run),
             patch.object(super_batch, "ObservationStore") as store_type,

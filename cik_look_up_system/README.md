@@ -41,9 +41,18 @@ python3.11 -B super_batch.py \
 
 A successful run automatically imports every completed ticker-range section into
 `state/cik_observations.sqlite3` under that exact export binding. Existing provider
-observations remain versioned and reusable; unchanged ticker/date requests use their
-completed caches, while new or changed lineage sections select new work. Do not
-normally delete the database between catalogue generations.
+observations remain versioned and reusable. Before HTTP planning, the runner reads
+the current SQLite boundary once. A new dated ticker section carries an accepted
+non-null CIK observation when its query date is inside that section and all such
+current observations agree on one CIK. The exact accepted observation enters the
+new run transactionally; its response cache is not reopened or reinterpreted.
+
+Sections with no known CIK, only absent/no-CIK/ambiguous results, an out-of-range
+observation, or conflicting in-range CIKs remain HTTP work. Maximum-coverage date
+cohorts are recomputed over only those unresolved sections, so known CIKs neither
+consume API requests nor distort the remaining batching. The completed run still
+imports one generation-qualified lineage link for every section, whether carried
+or queried. Do not normally delete the database between catalogue generations.
 
 Repeat this export-and-run cycle whenever the Alpaca data store publishes a new
 catalogue generation. The successful run is not complete until every planned range
@@ -186,15 +195,20 @@ python3.11 -B super_batch.py --meta-export lineage_export/manifest.json
 
 This runner covers the active selection and every historical range. Active
 observations use the export's latest stored session explicitly, including when all
-active tickers share that date. Historical observations retain their accepted
-three-session buffers and short-range midpoint dates.
+active tickers share that date; their full ticker-section starts remain in the plan
+so applicable older observations can be carried. Historical observations retain
+their accepted three-session buffers and short-range midpoint dates.
 
-The planner evaluates every distinct date-eligibility configuration, chooses the
-date covering the most remaining distinct tickers, removes its covered ranges,
-and repeats. Ties prefer more covered ranges, then the earliest date. Interval
-endpoints represent every possible maximum-coverage choice without re-reading the
-calendar. The same metadata/configuration produces the same plan. Sorted logical
-job lots contain at most 400 tickers; they do not force separate physical calls.
+The base planner evaluates every distinct date-eligibility configuration. The
+incremental planner then freezes one current-CIK carry selection for that metadata
+plan, removes carried sections, and repeats the same optimization over the remaining
+scope: choose the date covering the most remaining distinct tickers, remove its
+covered ranges, and continue. Ties prefer more covered ranges, then the earliest
+date. Interval endpoints represent every possible maximum-coverage choice without
+re-reading the calendar. The same accepted metadata/carry selection produces the
+same plan. A warm invocation trusts that completed plan without reopening SQLite or
+recalculating its cohorts. Sorted logical job lots contain at most 400 tickers; they
+do not force separate physical calls.
 
 For each date cohort, HTTP execution starts at its first unresolved ticker and
 requests up to 1,000 provider records through its last unresolved ticker. Every
@@ -224,7 +238,8 @@ python3.11 -B super_batch.py --meta-export lineage_export/manifest.json \
 
 For an explicitly fresh HTTP experiment, `--fresh` clears MD5 JSON responses from
 both `http_cache/` and `result_cache/`, then uses a new `runs/fresh_<timestamp>/`
-checkpoint. It preserves the export, prior plans/reports and shared rate reservation.
+checkpoint. It bypasses current-CIK carry selection and queries the complete base
+plan. It preserves the export, prior plans/reports and shared rate reservation.
 Optional `--baseline-active <results.json>` and `--baseline-historical <results.json>`
 copy completed observations into that run before cache clearing. They are used only
 for comparison, never to complete new lookup work. Comparison output distinguishes

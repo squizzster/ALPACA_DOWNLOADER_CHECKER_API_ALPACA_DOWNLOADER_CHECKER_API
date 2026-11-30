@@ -181,6 +181,52 @@ def comparison(plan, observed, baseline):
     }
 
 
+def seed_carried_observations(handoff, state, by_id):
+    """Install one accepted carry selection into the run transactionally."""
+    selection = handoff.get("carry_selection")
+    if selection is None:
+        return 0
+    carry_id = handoff.get("carry_id")
+    carried = selection.get("carried_observations")
+    if (
+        selection.get("schema") != "cik.current_cik_carry_selection"
+        or selection.get("version") != 1
+        or not isinstance(carry_id, str)
+        or not isinstance(carried, list)
+    ):
+        raise ValueError("incompatible current-CIK carry selection")
+    marker = "current-cik-carry:" + carry_id
+    identifiers = [row.get("range_id") for row in carried]
+    if len(set(identifiers)) != len(identifiers):
+        raise ValueError("current-CIK carry selection repeats a range")
+    batched = {identifier for cohort in handoff["plan"]["batches"] for identifier in cohort["range_ids"]}
+    if set(identifiers) & batched or set(identifiers) | batched != set(by_id):
+        raise ValueError("current-CIK carry and HTTP scopes do not partition the plan")
+    if marker in state.imported:
+        if not set(identifiers) <= state.done:
+            raise ValueError("current-CIK carry acknowledgement is incomplete")
+        return 0
+
+    additions = []
+    for item in carried:
+        selected = by_id.get(item["range_id"])
+        observed = item.get("observation")
+        if selected is None or not isinstance(observed, dict):
+            raise ValueError("current-CIK carry references an unknown range")
+        if (
+            observed.get("ticker") != selected["ticker"]
+            or observed.get("query_date") != item.get("query_date")
+            or observed.get("cik") != item.get("cik")
+            or observed.get("cik") is None
+            or observed.get("disposition") != "cik_found"
+            or not selected["first_session"] <= observed["query_date"] <= selected["last_session"]
+        ):
+            raise ValueError("current-CIK carry exceeds its dated ticker section")
+        additions.append((item["range_id"], observed))
+    state.commit(additions, imported=marker)
+    return len(additions)
+
+
 def execute(
     handoff, *, root=ROOT, output=None, baseline=None, client_factory=None, on_progress=emit, after_commit=None
 ):
@@ -206,6 +252,18 @@ def execute(
     client = pages = None
     interrupted, failure = False, None
     try:
+        seeded = seed_carried_observations(handoff, state, by_id)
+        if seeded:
+            on_progress(
+                json.dumps(
+                    {
+                        "event": "current_cik_carry",
+                        "carried_ranges": seeded,
+                        "completed_ranges": len(state.done),
+                        "total_ranges": len(plan["ranges"]),
+                    }
+                )
+            )
         for cohort in plan["batches"]:
             pending = {key: by_id[key] for key in cohort["range_ids"] if key not in state.done}
             if not pending:
@@ -289,6 +347,8 @@ def execute(
                 "plan_id": plan_id,
                 "metadata_export": metadata_export,
                 "total_ranges": len(plan["ranges"]),
+                "carried_ranges": plan.get("carried_range_count", 0),
+                "http_selected_ranges": plan.get("http_selected_range_count", len(plan["ranges"])),
                 "completed_ranges": len(state.done),
                 "pending_ranges": len(plan["ranges"]) - len(state.done),
                 "counts": dict(state.counts),

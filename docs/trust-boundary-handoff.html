@@ -119,6 +119,12 @@ existing row's last-checked time; a previously seen result can become current ag
 Successful maximum-coverage execution imports this boundary before reporting success and requires source items,
 total links and distinct links to equal the completed plan-range count with no unlinked item. Planning, failure
 and interrupted partial execution do not perform that automatic import.
+For a new metadata generation, the incremental planner consumes current linked SQLite rows once and carries an
+accepted non-null CIK only when its dated query lies inside the new ticker section and all applicable non-null
+current rows agree. Missing, no-CIK, ambiguous, out-of-section and conflicting sections remain selected HTTP
+work. Maximum-coverage cohorts are derived only from that unresolved scope. The completed carry handoff freezes
+the selection; restart installs it with one transaction acknowledgement and warm planning does not reopen SQLite,
+response caches or provider interpretation. Explicit <code>--fresh</code> execution bypasses this carry boundary.
 CIK, composite and share-class FIGI, security type, exchange, active status and dated name have nullable indexed
 columns while the normalized result remains retained. Completed individual reports and explicitly interrupted
 range runs can contribute their completed dated decisions; undated experiments are rejected. These rows do not
@@ -128,7 +134,9 @@ splitting, duplicate labels across identities, no-CIK and absent results, confli
 pagination provenance, result versioning, unchanged-result last checks, reactivation without duplication,
 metadata-export binding, mismatched-generation rejection, multi-owner direct-report mapping, legacy-plan
 selection, exact completed-range SQL coverage, version-1 migration, forbidden upstream work and transaction
-interruption. The
+interruption. The <a href="../cik_look_up_system/test_super_batch.py">maximum-coverage regressions</a> cover
+pending-only reoptimization, no-CIK eligibility for HTTP, carried-result transactionality, complete new-export
+SQL links, warm-plan non-repetition and the explicit fresh path. The
 <a href="../cik_look_up_system/test_meta_batch.py">metadata-runner regressions</a> cover protocol 4 admission
 and rejection of unknown protocols. The optional
 <a href="../cik_look_up_system/README.md#populate-a-named-bloodhound-parquet">Parquet enrichment producer</a>

@@ -331,6 +331,40 @@ class ObservationStoreTests(unittest.TestCase):
             self.assertEqual(store.stats()["observations"], 1)
             self.assertEqual(store.stats()["lineage_links"], 2)
 
+    def test_current_cik_carries_only_one_agreed_in_section_value_without_upstream_reads(self):
+        rows = [
+            result("A", day="2026-11-20"),
+            result("B", day="2026-11-20", cik=None, disposition="matched_without_cik"),
+            result("C", day="2020-01-02"),
+            result("D", day="2026-11-19", cik="0000000456"),
+            result("D", day="2026-11-21", cik="0000000456", identity="later"),
+            result("E", day="2026-11-19", cik="0000000001"),
+            result("E", day="2026-11-21", cik="0000000002", identity="changed"),
+        ]
+        planned = [
+            {
+                "range_id": ticker,
+                "public_id": ticker,
+                "ticker": ticker,
+                "first_session": "2026-01-01",
+                "last_session": "2026-11-27",
+            }
+            for ticker in "ABCDE"
+        ]
+        with ObservationStore(self.database) as store:
+            store.import_run(self.completed(rows), self.manifest)
+            with (
+                patch.object(Path, "read_text", side_effect=AssertionError("source handoff reopened")),
+                patch("lookup.fetch", side_effect=AssertionError("HTTP forbidden")),
+                patch("observation_store.digest", side_effect=AssertionError("accepted result recalculated")),
+            ):
+                selected = store.current_cik_carries(planned)
+        self.assertEqual(selected["counts"], {"carried_cik": 2, "missing_cik": 2, "conflicting_cik": 1})
+        self.assertEqual(
+            [(row["range_id"], row["query_date"], row["cik"]) for row in selected["carried_observations"]],
+            [("A", "2026-11-20", "0000000123"), ("D", "2026-11-21", "0000000456")],
+        )
+
     def test_imports_completed_individual_report_and_rejects_undated_batch(self):
         request = "GET /v3/reference/tickers/ABC?date=2026-11-27"
         report = {

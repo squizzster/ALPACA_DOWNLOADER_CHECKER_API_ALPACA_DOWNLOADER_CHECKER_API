@@ -4,7 +4,7 @@ import argparse
 import gzip
 import json
 import sqlite3
-from collections import Counter
+from collections import Counter, defaultdict
 
 from lookup import ORIGIN, ROOT, VERSION, local_path, utc_now
 from meta_plan import canonical, digest, export_binding, export_selector
@@ -472,7 +472,7 @@ class ObservationStore:
         handoff = json.loads(local_path(path).read_text())
         if (
             handoff.get("schema") not in {"cik.plan_handoff", "cik.super_plan_handoff"}
-            or handoff.get("version") != 1
+            or handoff.get("version") not in {1, 2}
             or handoff.get("plan_id") != plan_id
             or not isinstance(handoff.get("selector", {}).get("manifest"), dict)
         ):
@@ -779,6 +779,54 @@ class ObservationStore:
             row["lineage_links"] = links[row["observation_id"]]
             row["public_ids"] = sorted({link["public_id"] for link in row["lineage_links"]})
         return rows
+
+    def current_cik_carries(self, ranges):
+        """Select accepted in-section CIK observations for a new export plan.
+
+        The normalized current rows are this store's completed boundary.  A
+        section remains unresolved when it has no non-null current CIK or when
+        its applicable observations disagree; the HTTP owner can then assess it.
+        """
+        by_ticker = defaultdict(list)
+        for identifier, ticker, query_date, cik, result_digest, body in self.db.execute(
+            "SELECT o.id,o.ticker,o.query_date,o.cik,o.result_digest,o.result_json "
+            "FROM observations o WHERE o.is_current_version=1 AND o.cik IS NOT NULL "
+            "AND EXISTS(SELECT 1 FROM lineage_links l WHERE l.observation_id=o.id) "
+            "ORDER BY o.ticker,o.query_date,o.id"
+        ):
+            by_ticker[ticker].append(
+                {
+                    "observation_id": identifier,
+                    "query_date": query_date,
+                    "cik": cik,
+                    "result_digest": result_digest,
+                    "observation": json.loads(body),
+                }
+            )
+
+        carried = []
+        counts = Counter()
+        for selected in sorted(ranges, key=lambda row: row["range_id"]):
+            applicable = [
+                row
+                for row in by_ticker.get(selected["ticker"], ())
+                if selected["first_session"] <= row["query_date"] <= selected["last_session"]
+            ]
+            ciks = {row["cik"] for row in applicable}
+            if len(ciks) != 1:
+                counts["conflicting_cik" if len(ciks) > 1 else "missing_cik"] += 1
+                continue
+            chosen = max(applicable, key=lambda row: (row["query_date"], row["observation_id"]))
+            carried.append({"range_id": selected["range_id"], **chosen})
+            counts["carried_cik"] += 1
+        return {
+            "schema": "cik.current_cik_carry_selection",
+            "version": 1,
+            "range_count": len(ranges),
+            "source_observation_count": sum(map(len, by_ticker.values())),
+            "counts": dict(counts),
+            "carried_observations": carried,
+        }
 
     def stats(self):
         return {

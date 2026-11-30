@@ -8,6 +8,7 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
+from incremental_plan import ensure_incremental_plan
 from lookup import ROOT, VERSION, atomic_json, local_path
 from meta_plan import export_selector
 from observation_store import ObservationStore
@@ -62,7 +63,16 @@ def main(argv=None):
         with (ROOT / ".run.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             manifest_path, manifest = export_selector(args.meta_export)
-            handoff, path, reused = ensure_plan(
+            resume_fresh = False
+            if args.resume_run:
+                output = local_path(args.resume_run)
+                if output.parent != ROOT / "runs" or not output.is_dir():
+                    raise ValueError("resume requires an existing selected runs/ directory")
+                fresh_marker = output / "fresh.json"
+                if fresh_marker.exists():
+                    fresh_selection = json.loads(fresh_marker.read_text())
+                    resume_fresh = True
+            base_handoff, base_path, base_reused = ensure_plan(
                 manifest_path,
                 manifest,
                 job_size=args.job_size,
@@ -71,6 +81,18 @@ def main(argv=None):
                 if args.adopt_active_selection
                 else None,
             )
+            if args.fresh or resume_fresh:
+                handoff, path, reused = base_handoff, base_path, base_reused
+                if resume_fresh and fresh_selection.get("plan_id") != handoff["plan_id"]:
+                    raise ValueError("fresh run does not apply to the selected metadata plan")
+                carry_reused = None
+            else:
+                handoff, path, carry_reused = ensure_incremental_plan(
+                    base_handoff,
+                    database=ROOT / "state" / "cik_observations.sqlite3",
+                    root=ROOT,
+                )
+                reused = carry_reused
             plan = handoff["plan"]
             print(
                 json.dumps(
@@ -79,7 +101,12 @@ def main(argv=None):
                         "plan_id": handoff["plan_id"],
                         "plan": str(path),
                         "plan_reused": reused,
+                        "base_plan": str(base_path),
+                        "base_plan_reused": base_reused,
+                        "carry_selection_reused": carry_reused,
                         "ranges": len(plan["ranges"]),
+                        "carried_ranges": plan.get("carried_range_count", 0),
+                        "http_selected_ranges": plan.get("http_selected_range_count", len(plan["ranges"])),
                         "date_cohorts": len(plan["batches"]),
                         "job_lots": sum(len(row["job_lots"]) for row in plan["batches"]),
                         "first_cohorts": [
@@ -97,15 +124,11 @@ def main(argv=None):
             )
             if args.plan_only:
                 return 0
-            if args.resume_run:
-                output = local_path(args.resume_run)
-                if output.parent != ROOT / "runs" or not output.is_dir():
-                    raise ValueError("resume requires an existing selected runs/ directory")
-            elif args.fresh:
+            if args.fresh:
                 stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
                 output = ROOT / "runs" / ("fresh_" + stamp)
                 output.mkdir(parents=True, exist_ok=False)
-            else:
+            elif not args.resume_run:
                 output = ROOT / "runs" / ("seek_" + handoff["plan_id"])
             baseline_path = output / "baseline.json"
             if baseline_path.exists():

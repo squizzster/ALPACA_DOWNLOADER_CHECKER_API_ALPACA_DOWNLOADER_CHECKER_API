@@ -96,6 +96,7 @@ class LookupTests(unittest.TestCase):
         through = "2026-11-27"
         selected = active_candidates(security, through)
         self.assertEqual(selected[0]["asset_snapshots"], security["asset_snapshots"])
+        self.assertEqual(selected[0]["first_session"], "2026-01-01")
         self.assertEqual(selected[0]["last_session"], through)
         self.assertEqual(active_candidates(security, "2026-11-26"), [])
         security["asset_snapshots"].append(

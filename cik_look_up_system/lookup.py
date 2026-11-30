@@ -16,7 +16,7 @@ from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-VERSION = 11
+VERSION = 12
 SCHEMA_VERSION = 1
 ROOT = Path(__file__).resolve().parent
 ORIGIN = "https://api.massive.com"
@@ -358,14 +358,12 @@ def active_candidates(security, through, *, accepted_candidates=()):
     if not candidates and security.get("coverage", {}).get("last_session") != through:
         return []
     accepted_tickers = {row["ticker"] for row in candidates}
-    tickers = sorted(
-        {
-            r["ticker"]
-            for r in security["ticker_ranges"]
-            if r["ticker"] not in accepted_tickers and r["last_session"] == through
-        }
-    )
-    for ticker in tickers:
+    ranges = {
+        r["ticker"]: r
+        for r in security["ticker_ranges"]
+        if r["ticker"] not in accepted_tickers and r["last_session"] == through
+    }
+    for ticker, ticker_range in sorted(ranges.items()):
         snapshots = [s for s in security.get("asset_snapshots", []) if s.get("symbol") == ticker]
         if not snapshots:
             continue
@@ -383,6 +381,7 @@ def active_candidates(security, through, *, accepted_candidates=()):
                 "public_id": security["public_id"],
                 "status": "active",
                 "tradable": True,
+                "first_session": ticker_range["first_session"],
                 "last_session": through,
                 "asset_snapshots": selected,
             }

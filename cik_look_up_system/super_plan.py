@@ -9,7 +9,7 @@ from historical_plan import CALENDAR
 from lookup import ROOT, atomic_json, batch_request_for, cache_name
 from meta_plan import digest, windows_from_export
 
-PLAN_VERSION = 1
+PLAN_VERSION = 2
 HISTORICAL_FIELDS = (
     "public_id",
     "ticker",
@@ -70,35 +70,13 @@ def maximum_coverage(rows):
     return groups
 
 
-def compile_plan(manifest, through, historical, active, job_size=400):
+def compile_batches(rows, job_size=400):
+    """Optimize date cohorts over exactly the selected unresolved ranges."""
     if not 1 <= job_size <= 400:
         raise ValueError("job size must be between 1 and 400")
-    rows = []
-    for source in historical:
-        row = {key: source[key] for key in HISTORICAL_FIELDS if key in source}
-        row["selection_kind"] = "historical"
-        if "range_id" not in row:
-            row["range_id"] = digest(
-                (row["public_id"], row["ticker"], row["first_session"], row["last_session"])
-            )
-        rows.append(row)
-    for source in active:
-        rows.append(
-            {
-                "public_id": source["public_id"],
-                "ticker": source["ticker"],
-                "last_session": through,
-                "selection_kind": "active",
-                "date_rule": "active_metadata_session",
-                "eligible_first_session": through,
-                "eligible_last_session": through,
-                "range_id": digest((source["public_id"], source["ticker"], "active", through)),
-            }
-        )
-    rows.sort(key=lambda row: row["range_id"])
-    if len({row["range_id"] for row in rows}) != len(rows):
-        raise ValueError("duplicate range identity in new plan")
     cohorts = []
+    if not rows:
+        return cohorts
     for day, covered in maximum_coverage(rows):
         tickers = sorted({row["ticker"] for row in covered})
         if any(not row["eligible_first_session"] <= day <= row["eligible_last_session"] for row in covered):
@@ -117,7 +95,38 @@ def compile_plan(manifest, through, historical, active, job_size=400):
             }
         )
     if sum(len(cohort["range_ids"]) for cohort in cohorts) != len(rows):
-        raise ValueError("new plan omitted a range")
+        raise ValueError("new plan omitted a selected range")
+    return cohorts
+
+
+def compile_plan(manifest, through, historical, active, job_size=400):
+    rows = []
+    for source in historical:
+        row = {key: source[key] for key in HISTORICAL_FIELDS if key in source}
+        row["selection_kind"] = "historical"
+        if "range_id" not in row:
+            row["range_id"] = digest(
+                (row["public_id"], row["ticker"], row["first_session"], row["last_session"])
+            )
+        rows.append(row)
+    for source in active:
+        rows.append(
+            {
+                "public_id": source["public_id"],
+                "ticker": source["ticker"],
+                "first_session": source.get("first_session", through),
+                "last_session": through,
+                "selection_kind": "active",
+                "date_rule": "active_metadata_session",
+                "eligible_first_session": through,
+                "eligible_last_session": through,
+                "range_id": digest((source["public_id"], source["ticker"], "active", through)),
+            }
+        )
+    rows.sort(key=lambda row: row["range_id"])
+    if len({row["range_id"] for row in rows}) != len(rows):
+        raise ValueError("duplicate range identity in new plan")
+    cohorts = compile_batches(rows, job_size)
     return {
         "schema": "cik.maximum_coverage_plan",
         "version": PLAN_VERSION,
@@ -152,7 +161,7 @@ def ensure_plan(
     if accepted is not None:
         if (
             accepted.get("schema") != "cik.super_plan_handoff"
-            or accepted.get("version") != 1
+            or accepted.get("version") != 2
             or accepted.get("selector") != selector
         ):
             raise ValueError("incompatible completed maximum-coverage plan")
@@ -190,7 +199,7 @@ def ensure_plan(
     plan = compile_plan(manifest, through, historical, active, job_size)
     handoff = {
         "schema": "cik.super_plan_handoff",
-        "version": 1,
+        "version": 2,
         "selector": selector,
         "plan_id": digest(plan),
         "plan": plan,
