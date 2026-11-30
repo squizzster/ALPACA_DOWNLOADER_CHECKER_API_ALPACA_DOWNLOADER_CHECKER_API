@@ -55,6 +55,59 @@ the metadata companion with `export metadata --bloodhound-report <report.json>`.
 Use the Parquet report, never the `.parquet` file itself; the paired manifest records
 `selection.kind: "bloodhound"`, the report reference and its output checksum.
 
+## Populate a named Bloodhound Parquet
+
+First create a native Parquet from the same current catalogue generation used by
+the completed CIK metadata export and SQLite import. Keep that native file as the
+immutable numerical source:
+
+```bash
+cd /data/alpaca
+./alpaca-cli-eod export bloodhound \
+  --output exports/<native-name>.parquet
+```
+
+Then publish a separate enriched file. This command needs the PyArrow environment
+installed from `requirements-bloodhound.txt`:
+
+```bash
+cd /data/alpaca
+bloodhound_app/.venv/bin/python -B cik_look_up_system/parquet_enrich.py \
+  --bloodhound-report exports/<native-name>.parquet.report.json \
+  --meta-export cik_look_up_system/current_meta_export/manifest.json \
+  --database cik_look_up_system/state/cik_observations.sqlite3 \
+  --output exports/<enriched-name>.parquet
+```
+
+The completed Bloodhound report supplies the accepted public-ID-to-series-ID map.
+The metadata export supplies the exact dated ticker-section bounds, including the
+start of active sections whose API lookup needed only the final eligible date. The
+SQLite export ID must identify that same manifest and catalogue generation. Exact
+public-ID membership and complete ticker-section coverage are required before the
+source Parquet is opened. A generation mismatch therefore fails without reading or
+rewriting prices.
+
+For each section, the enricher consumes the current SQLite result for every linked
+ticker/date query. One distinct non-null value populates the section; multiple
+distinct values leave that field unresolved rather than choosing one. Existing
+non-null or non-`unknown` Parquet values are retained only when they agree, and a
+conflict aborts publication. The six existing fields populated are CIK, composite
+FIGI, share-class FIGI, company name, security type and exchange. Active status
+remains in SQLite because the Bloodhound 18-column schema has no active-status
+column.
+
+The source file is unchanged. The output preserves row order, all numerical columns
+and the 18-column schema, adds provenance to Parquet metadata, and publishes a new
+adjacent `.report.json` last. That report carries the accepted source digest and
+records field fill, retained, unresolved and ambiguity counts. The producer hashes
+and checks its newly written output; it does not re-hash the completed source merely
+to re-prove its report. The standard offline audit can consume the new pair:
+
+```bash
+./alpaca-cli-eod audit bloodhound \
+  --parquet exports/<enriched-name>.parquet
+```
+
 ## Dated ticker observations in SQLite
 
 ```bash
@@ -457,6 +510,8 @@ owns runtime changes (array position is the version).
 
 ```bash
 python3.11 -B -W error::ResourceWarning -m unittest discover -s . -p 'test_*.py' -v
+../bloodhound_app/.venv/bin/python -B -W error::ResourceWarning \
+  -m unittest discover -s . -p 'test_parquet_enrich.py' -v
 ruff check .
 ruff format --check .
 ```

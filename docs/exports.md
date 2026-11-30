@@ -245,6 +245,12 @@ converter's Parquet/report pair. A failed conversion preserves an existing pair;
 publication needs inspection before consumption. The shared source gate does not supply a destination
 journal or change those existing limits. No provider requests, pricing writes or Bloodhound registration occur.
 
+After a native pair completes, the independent
+[CIK lookup system](../cik_look_up_system/README.md#populate-a-named-bloodhound-parquet) can publish a separate
+generation-matched pair with the schema's six identity fields populated from its export-bound SQLite
+observations. That optional producer preserves the native numerical source and owns its matching, ambiguity,
+validation and publication contract.
+
 ## Bloodhound integrity audit
 
 With the repository's Python 3.11 environment active, install the optional audit dependencies and run the command on a completed export.

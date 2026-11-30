@@ -130,7 +130,19 @@ metadata-export binding, mismatched-generation rejection, multi-owner direct-rep
 selection, exact completed-range SQL coverage, version-1 migration, forbidden upstream work and transaction
 interruption. The
 <a href="../cik_look_up_system/test_meta_batch.py">metadata-runner regressions</a> cover protocol 4 admission
-and rejection of unknown protocols. This separate consumer does not close any engine finding.</p>
+and rejection of unknown protocols. The optional
+<a href="../cik_look_up_system/README.md#populate-a-named-bloodhound-parquet">Parquet enrichment producer</a>
+consumes the completed Bloodhound report's public-ID/series-ID mapping, the exact metadata export bound in
+SQLite and current dated observations. It requires one matching catalogue generation, exact public-ID
+membership and complete ticker-section coverage before opening the Parquet. Active lookup windows recover
+their full section bounds only from that accepted metadata export. It streams each source row once, requires
+exactly one section per row, preserves numerical columns and resolves each identity field only from a unique
+non-null provider value. Competing values remain absent and conflicting pre-existing values abort before
+publication. The producer validates and hashes the new output, carries rather than rechecks the completed
+source digest, and installs the derived report last. The
+<a href="../cik_look_up_system/test_parquet_enrich.py">enrichment regressions</a> cover full active sections,
+ticker changes, ambiguity, numerical preservation, conflicting existing values, atomic nonpublication and
+generation rejection before a source Parquet read. This separate consumer does not close any engine finding.</p>
 <p><a href="../tests/test_alpaca_retained_scope_adapters.py">Retained scope adapter regressions</a> preserve
 known prepared fact envelopes without replaying accepted facts, reject unknown headers, and carry different
 source-local public components that share a UUID. Complete-group peer work retains applicable dated owners and

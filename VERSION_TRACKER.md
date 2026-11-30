@@ -25,6 +25,7 @@ Runtime versions come from the owning constant and its JSON changelog. Validator
 | [Policy lab](libs/alpaca_lineage_policy_lab/contract.py): `LAB_VERSION` | [Lab history](resources/alpaca_lineage_policy_lab_change_log.json) |
 | [Lineage rule tool](libs/alpaca_lineage_debug/__init__.py): `VERSION` | [Debug history](resources/alpaca_lineage_debug_change_log.json) |
 | [Parquet export](libs/alpaca_bloodhound_export/__init__.py): `VERSION` | [Export history](resources/alpaca_bloodhound_export_change_log.json) |
+| [CIK lookup system](cik_look_up_system/lookup.py): `VERSION` | [CIK history](cik_look_up_system/change_log.json) |
 
 ## Compatibility
 

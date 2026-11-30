@@ -48,5 +48,10 @@
     "modifications": [
       "Make successful maximum-coverage execution import its completed range handoff into the export-bound SQLite observation store before reporting success, and fail the command unless source items, total links and distinct links exactly cover every completed lineage range with no unlinked item."
     ]
+  },
+  {
+    "modifications": [
+      "Add a streaming Bloodhound Parquet enrichment boundary that requires one matching catalogue generation and exact public-ID and ticker-section coverage across the completed Parquet report, metadata export and current SQLite observations; preserve numeric data and the 18-column schema, leave conflicting provider values unresolved, reject conflicting existing values, and publish a newly validated Parquet/report pair."
+    ]
   }
 ]
