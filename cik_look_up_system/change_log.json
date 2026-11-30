@@ -43,5 +43,10 @@
     "modifications": [
       "Bind every new SQLite import to an explicit completed metadata export, carry that export selector through new range-run handoffs, preserve catalogue generation and public-ID range links in relational tables and lookup output, reject mismatched range runs, and resolve unplanned dated reports against every matching ticker/date range without collapsing ambiguity."
     ]
+  },
+  {
+    "modifications": [
+      "Make successful maximum-coverage execution import its completed range handoff into the export-bound SQLite observation store before reporting success, and fail the command unless source items, total links and distinct links exactly cover every completed lineage range with no unlinked item."
+    ]
   }
 ]

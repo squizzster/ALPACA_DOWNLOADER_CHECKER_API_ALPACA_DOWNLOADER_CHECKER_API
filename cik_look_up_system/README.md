@@ -26,6 +26,12 @@ must match `--meta-export`. A legacy range run additionally requires its accepte
 `--plan-handoff`, which supplies the binding already selected by that producer.
 Undated early active experiments cannot enter this dated boundary.
 
+`super_batch.py` invokes this importer before reporting a successful completed run.
+It requires exactly one SQL lineage link for every completed plan range and no
+unlinked item. `--plan-only`, failed runs and interrupted partial runs do not update
+SQLite; the explicit importer remains available for an intentionally retained
+interrupted snapshot.
+
 `observations` indexes each retained result by ticker and explicit `query_date`.
 It promotes CIK, composite and share-class FIGI, security type, primary exchange,
 active status and dated provider name into nullable columns. The complete normalized
@@ -66,7 +72,7 @@ its committed completed peer rows; malformed or unacknowledged partial output is
 rejected. Source run directories are immutable after publication. This transition
 imports selected, completed ticker decisions, not every incidental provider row
 on a range page, whose pagination may not have been completed for that ticker.
-The HTTP runner and main CLI do not yet consume this independent observation store.
+The main Alpaca CLI does not yet consume this independent observation store.
 
 ## Maximum-coverage planner and HTTP range seeks
 

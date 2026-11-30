@@ -116,6 +116,9 @@ public-ID links with each lookup. Import acknowledgements commit with the new pr
 without reopening reports, HTTP caches or provider interpretation. Different same-date observations remain
 explicit as distinct versions with exactly one current result. An identical later response advances only the
 existing row's last-checked time; a previously seen result can become current again without a duplicate row.
+Successful maximum-coverage execution imports this boundary before reporting success and requires source items,
+total links and distinct links to equal the completed plan-range count with no unlinked item. Planning, failure
+and interrupted partial execution do not perform that automatic import.
 CIK, composite and share-class FIGI, security type, exchange, active status and dated name have nullable indexed
 columns while the normalized result remains retained. Completed individual reports and explicitly interrupted
 range runs can contribute their completed dated decisions; undated experiments are rejected. These rows do not
@@ -124,7 +127,8 @@ The <a href="../cik_look_up_system/test_observation_store.py">observation-store 
 splitting, duplicate labels across identities, no-CIK and absent results, conflicting observations, retained
 pagination provenance, result versioning, unchanged-result last checks, reactivation without duplication,
 metadata-export binding, mismatched-generation rejection, multi-owner direct-report mapping, legacy-plan
-selection, version-1 migration, forbidden upstream work and transaction interruption. The
+selection, exact completed-range SQL coverage, version-1 migration, forbidden upstream work and transaction
+interruption. The
 <a href="../cik_look_up_system/test_meta_batch.py">metadata-runner regressions</a> cover protocol 4 admission
 and rejection of unknown protocols. This separate consumer does not close any engine finding.</p>
 <p><a href="../tests/test_alpaca_retained_scope_adapters.py">Retained scope adapter regressions</a> preserve

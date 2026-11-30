@@ -10,6 +10,7 @@ from pathlib import Path
 
 from lookup import ROOT, VERSION, atomic_json, local_path
 from meta_plan import export_selector
+from observation_store import ObservationStore
 from seek_execute import execute
 from super_plan import ensure_plan
 
@@ -27,6 +28,17 @@ def clear_response_caches(root=ROOT):
                     count += 1
         removed[name] = count
     return removed
+
+
+def require_complete_sql_projection(summary, imported):
+    expected = summary["completed_ranges"]
+    if (
+        imported["source_items"] != expected
+        or imported["range_links"] != expected
+        or imported["distinct_range_links"] != expected
+        or imported["unlinked_items"] != 0
+    ):
+        raise ValueError("completed range results do not have exact SQLite lineage coverage")
 
 
 def main(argv=None):
@@ -122,6 +134,23 @@ def main(argv=None):
                     flush=True,
                 )
             summary, output = execute(handoff, output=output, baseline=baseline or None)
+            if summary["complete"] and not summary["failure"]:
+                with ObservationStore(ROOT / "state" / "cik_observations.sqlite3") as store:
+                    imported = store.import_run(output, manifest_path, plan_handoff=path)
+                require_complete_sql_projection(summary, imported)
+                print(
+                    json.dumps(
+                        {
+                            "event": "observation_store",
+                            "database": str(ROOT / "state" / "cik_observations.sqlite3"),
+                            "import_reused": imported["import_reused"],
+                            "observations": imported["distinct_observations"],
+                            "range_links": imported["distinct_range_links"],
+                            "metadata_export": imported["metadata_export"],
+                        }
+                    ),
+                    flush=True,
+                )
             print(json.dumps({"event": "finished", "output": str(output), **summary}), flush=True)
             return 130 if summary["interrupted"] else 0 if summary["complete"] and not summary["failure"] else 1
     except KeyboardInterrupt:

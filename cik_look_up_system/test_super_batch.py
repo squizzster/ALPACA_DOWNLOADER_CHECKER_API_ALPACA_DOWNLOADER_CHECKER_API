@@ -12,7 +12,7 @@ import super_batch
 from batch_execute import State, interpret_page
 from historical_plan import session_windows
 from lookup import ORIGIN, ROOT, atomic_json, batch_request_for, cache_name
-from meta_plan import digest
+from meta_plan import digest, export_binding
 from seek_execute import advance, comparison, dated_cursor, execute, seek_request
 from super_batch import clear_response_caches
 from super_plan import compile_plan, ensure_plan
@@ -380,7 +380,12 @@ class SuperBatchTests(unittest.TestCase):
         def run(plan, *, output, baseline):
             self.assertEqual(events, ["clear"])
             self.assertEqual(baseline, {"active": {"results": [{"ticker": "A", "cik": "123"}]}})
-            return {"interrupted": False, "complete": True, "failure": None}, output
+            return {
+                "interrupted": False,
+                "complete": True,
+                "failure": None,
+                "completed_ranges": 1,
+            }, output
 
         with (
             patch.object(super_batch, "ROOT", self.root),
@@ -388,13 +393,47 @@ class SuperBatchTests(unittest.TestCase):
             patch.object(super_batch, "ensure_plan", return_value=(handoff, self.root / "plan.json", True)),
             patch.object(super_batch, "clear_response_caches", side_effect=reset),
             patch.object(super_batch, "execute", side_effect=run),
+            patch.object(super_batch, "ObservationStore") as store_type,
         ):
+            store_type.return_value.__enter__.return_value.import_run.return_value = {
+                "source_items": 1,
+                "range_links": 1,
+                "distinct_range_links": 1,
+                "unlinked_items": 0,
+                "import_reused": False,
+                "distinct_observations": 1,
+                "metadata_export": export_binding(MANIFEST),
+            }
             self.assertEqual(
                 super_batch.main(
                     ["--meta-export", str(self.root / "manifest.json"), "--fresh", "--baseline-active", str(old)]
                 ),
                 0,
             )
+            store_type.assert_called_once_with(self.root / "state" / "cik_observations.sqlite3")
+            store_type.return_value.__enter__.return_value.import_run.assert_called_once_with(
+                next((self.root / "runs").glob("fresh_*")),
+                self.root / "manifest.json",
+                plan_handoff=self.root / "plan.json",
+            )
+
+    def test_completed_sql_projection_requires_every_range_link(self):
+        summary = {"completed_ranges": 2}
+        imported = {
+            "source_items": 2,
+            "range_links": 2,
+            "distinct_range_links": 2,
+            "unlinked_items": 0,
+        }
+        super_batch.require_complete_sql_projection(summary, imported)
+        for field, value in (
+            ("source_items", 1),
+            ("range_links", 1),
+            ("distinct_range_links", 1),
+            ("unlinked_items", 1),
+        ):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "exact SQLite"):
+                super_batch.require_complete_sql_projection(summary, {**imported, field: value})
 
 
 if __name__ == "__main__":
