@@ -5,6 +5,56 @@ Massive responses without changing the published Alpaca lineage or inferring new
 security ownership. It needs only the standard library and `MASSIVE_API_KEY` for
 uncached HTTP requests. Keys are sent in the Authorization header and never logged.
 
+## Default all-online source and update cycle
+
+The default CIK source is the latest completed `all_online` security metadata
+export from the Alpaca data store. The CIK system never derives lineage from a
+Parquet file and never reads Parquet prices. Create a new export directory after
+each data-store/catalogue update:
+
+```bash
+cd /data/alpaca
+./alpaca-cli-eod export metadata \
+  --output exports/metadata/<new-cik-export-directory>
+```
+
+The completed directory contains `manifest.json` and `securities.jsonl.gz`.
+Consume it only after `manifest.json` publishes, and confirm that it identifies the
+new catalogue generation and the default selection:
+
+```bash
+jq '{catalogue_generation, identity_count, selection}' \
+  exports/metadata/<new-cik-export-directory>/manifest.json
+```
+
+`selection.kind` must be `"all_online"`. The explicit `--meta-export` input below
+is intentional: it prevents an updated data store from silently running against a
+stale metadata generation.
+
+Run the complete CIK plan with the selected manifest:
+
+```bash
+cd /data/alpaca/cik_look_up_system
+python3.11 -B super_batch.py \
+  --meta-export ../exports/metadata/<new-cik-export-directory>/manifest.json
+```
+
+A successful run automatically imports every completed ticker-range section into
+`state/cik_observations.sqlite3` under that exact export binding. Existing provider
+observations remain versioned and reusable; unchanged ticker/date requests use their
+completed caches, while new or changed lineage sections select new work. Do not
+normally delete the database between catalogue generations.
+
+Repeat this export-and-run cycle whenever the Alpaca data store publishes a new
+catalogue generation. The successful run is not complete until every planned range
+has an export-qualified SQLite lineage link.
+
+Parquet pairing is optional and is not the default. If a separate task requires CIK
+coverage for exactly the identities in one completed Bloodhound Parquet, generate
+the metadata companion with `export metadata --bloodhound-report <report.json>`.
+Use the Parquet report, never the `.parquet` file itself; the paired manifest records
+`selection.kind: "bloodhound"`, the report reference and its output checksum.
+
 ## Dated ticker observations in SQLite
 
 ```bash
