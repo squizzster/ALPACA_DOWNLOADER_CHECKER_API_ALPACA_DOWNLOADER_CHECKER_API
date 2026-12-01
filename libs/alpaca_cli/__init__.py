@@ -227,7 +227,7 @@ def build_parser():
     )
     p = audit.add_parser("bloodhound", help="check a Bloodhound Parquet file against its conversion report")
     p.add_argument(
-        "--parquet", type=Path, required=True, help="native Parquet export with adjacent .report.json"
+        "--parquet", type=Path, required=True, help="completed Parquet export with adjacent .report.json"
     )
     p.add_argument("--output", type=Path, help="new audit directory (default: <parquet>.audit)")
     p.add_argument("--threads", type=bounded_integer(1, 64), default=4, help="DuckDB workers (default: 4)")

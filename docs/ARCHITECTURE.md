@@ -74,6 +74,13 @@ selection and group reader in [catalogue export](../alpaca_end_of_day/_catalogue
 writer consumes the same completed numerical projection as Parquet. The metadata companion consumes prepared public-ID records directly from the selected catalogue, without opening prices, lineage receipts or provider connections. [Public API](public-api.md) owns reader semantics;
 [exports](exports.md) own output contracts. Default standalone store: repository `data_pricing/`.
 
+Optional CIK-enriched Bloodhound publication chains completed boundaries in this order: serving catalogue,
+`all_online` metadata manifest, export-bound CIK SQLite import, immutable native Parquet/report, derived
+Parquet/report and independent audits. Each consumer validates the exact full catalogue generation before opening
+its data plane; filename prefixes are descriptive only. The
+[operator runbook](../cik_look_up_system/README.md#update-to-an-audited-enriched-bloodhound-publication) owns the
+sequence.
+
 ## Code ownership
 
 | Owner | Responsibility |

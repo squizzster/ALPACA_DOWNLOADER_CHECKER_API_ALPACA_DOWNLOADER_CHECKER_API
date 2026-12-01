@@ -393,4 +393,6 @@ successes. Approved append is internal with no public shortcut.
 
 See [Public API](public-api.md) for identity and date semantics and [Exports](exports.md) for the
 selection and guarantees of single-history CSV, flat online CSV, per-identity CSV runs and standalone
-Parquet.
+Parquet. To carry one completed serving generation through `all_online` metadata, dated CIK import,
+native Bloodhound publication, enrichment and both audits, follow the
+[update-to-enriched-Bloodhound runbook](../cik_look_up_system/README.md#update-to-an-audited-enriched-bloodhound-publication).

@@ -249,7 +249,9 @@ After a native pair completes, the independent
 [CIK lookup system](../cik_look_up_system/README.md#populate-a-named-bloodhound-parquet) can publish a separate
 generation-matched pair with the schema's six identity fields populated from its export-bound SQLite
 observations. That optional producer preserves the native numerical source and owns its matching, ambiguity,
-validation and publication contract.
+validation and publication contract. Operators producing a full new-generation artifact should use the single
+[update-to-audited-enrichment runbook](../cik_look_up_system/README.md#update-to-an-audited-enriched-bloodhound-publication),
+which binds the store update, metadata/CIK import, native report, derived report and both audits.
 
 ## Bloodhound integrity audit
 

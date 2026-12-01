@@ -5,6 +5,124 @@ Massive responses without changing the published Alpaca lineage or inferring new
 security ownership. It needs only the standard library and `MASSIVE_API_KEY` for
 uncached HTTP requests. Keys are sent in the Authorization header and never logged.
 
+## Update to an audited enriched Bloodhound publication
+
+Use this runbook when a completed data-store update or focused lineage correction
+must become a new full CIK-enriched Bloodhound publication. It sequences existing
+producer boundaries; it does not revalidate accepted pricing or lineage decisions.
+If a changed generic lineage rule should revise an otherwise unchanged retained
+group, first use the focused
+[rule-adoption workflow](../docs/operations.md#retained-lineage-rule-change-adoption).
+The normal updater correctly does not select that work.
+
+Every export and audit destination below must be new; retain the existing CIK
+database and caches. `<catalogue-generation>` means the full
+generation reported by the completed serving stage; `<generation-prefix>` and
+`<through>` are descriptive filename components only. Replace every angle-bracket
+placeholder before running a command. The manifest and reports, not their
+filenames, are the generation authorities. Stop on any mismatch rather than
+combining an older metadata export, SQLite binding or Parquet report with a newer
+catalogue.
+
+1. Complete the owning store update. Skip this step only when a focused lineage
+   operation has already published the serving generation that is to be exported.
+
+   ```bash
+   cd /data/alpaca
+   ./alpaca-cli-eod update --store data_pricing
+   ```
+
+   Continue only from a successful result with no failed or pending work. Record
+   the full `stages.serving_catalogue.generation` from that result; do not run a
+   second update merely to rediscover it.
+
+2. Export a new default `all_online` metadata boundary from that catalogue.
+
+   ```bash
+   ./alpaca-cli-eod export metadata \
+     --store data_pricing \
+     --output exports/metadata/cik-all-online-generation-<generation-prefix>
+   ```
+
+   The producer publishes `manifest.json` last. Its `catalogue_generation` must be
+   the full selected generation and `selection.kind` must be `all_online`.
+
+3. Complete the CIK plan and exact SQLite import for that manifest.
+
+   ```bash
+   cd /data/alpaca/cik_look_up_system
+   python3.11 -B super_batch.py \
+     --meta-export ../exports/metadata/cik-all-online-generation-<generation-prefix>/manifest.json
+   ```
+
+   Require `complete: true`, `pending_ranges: 0`, every planned range linked, and
+   the reported metadata binding to name the selected full catalogue generation.
+   Existing current CIK observations and completed interpreted pages are carried;
+   only unresolved dated sections may use Massive. Do not delete the SQLite store
+   or caches between generations, and do not use `--fresh` for this normal cycle.
+
+4. Return to the repository root and publish a new immutable native numerical pair.
+
+   ```bash
+   cd /data/alpaca
+   ./alpaca-cli-eod export bloodhound \
+     --store data_pricing \
+     --output exports/bloodhound-complete-<through>-generation-<generation-prefix>-native.parquet
+   ```
+
+   Consume it only after the adjacent `.parquet.report.json` publishes. The report
+   must name the same full catalogue generation. Preserve this native pair; never
+   enrich it in place.
+
+5. Publish the separately named enriched pair from the exact three completed
+   handoffs: native report, metadata manifest and SQLite database.
+
+   ```bash
+   bloodhound_app/.venv/bin/python -B cik_look_up_system/parquet_enrich.py \
+     --bloodhound-report exports/bloodhound-complete-<through>-generation-<generation-prefix>-native.parquet.report.json \
+     --meta-export exports/metadata/cik-all-online-generation-<generation-prefix>/manifest.json \
+     --database cik_look_up_system/state/cik_observations.sqlite3 \
+     --output exports/bloodhound-complete-<through>-generation-<generation-prefix>-cik.parquet
+   ```
+
+   Exact generation, public-ID membership and ticker-section coverage are checked
+   before the source Parquet opens. The enriched report publishes last and records
+   its accepted native source and metadata/SQLite provenance.
+
+6. Audit both completed pairs independently.
+
+   ```bash
+   ./alpaca-cli-eod audit bloodhound \
+     --parquet exports/bloodhound-complete-<through>-generation-<generation-prefix>-native.parquet
+   ./alpaca-cli-eod audit bloodhound \
+     --parquet exports/bloodhound-complete-<through>-generation-<generation-prefix>-cik.parquet
+   ```
+
+   A successful enriched publication requires successful producer completion and
+   audit results for both the immutable numerical source and the derived output.
+   An audit screening candidate is not itself a failed integrity check; inspect the
+   audit's reported status and counts.
+
+The canonical publication is each Parquet file together with its adjacent report.
+An optional `/tmp` copy is only a delivery copy, not a new publication. Deliver the
+chosen pair, not a lone Parquet, and refuse to overwrite an existing target:
+
+```bash
+test ! -e /tmp/<chosen-name>.parquet
+test ! -e /tmp/<chosen-name>.parquet.report.json
+cp --preserve=timestamps \
+  exports/<chosen-name>.parquet \
+  exports/<chosen-name>.parquet.report.json \
+  /tmp/
+chmod 0444 \
+  /tmp/<chosen-name>.parquet \
+  /tmp/<chosen-name>.parquet.report.json
+```
+
+Copy the `-native` pair when the consumer needs the immutable numerical source and
+the `-cik` pair when it needs populated identity fields. A filename prefix or
+read-only delivery mode never substitutes for the full generation/provenance checks.
+
 ## Default all-online source and update cycle
 
 The default CIK source is the latest completed `all_online` security metadata
@@ -83,7 +201,7 @@ installed from `requirements-bloodhound.txt`:
 cd /data/alpaca
 bloodhound_app/.venv/bin/python -B cik_look_up_system/parquet_enrich.py \
   --bloodhound-report exports/<native-name>.parquet.report.json \
-  --meta-export cik_look_up_system/current_meta_export/manifest.json \
+  --meta-export exports/metadata/<new-cik-export-directory>/manifest.json \
   --database cik_look_up_system/state/cik_observations.sqlite3 \
   --output exports/<enriched-name>.parquet
 ```
