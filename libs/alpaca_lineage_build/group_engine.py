@@ -1018,7 +1018,7 @@ def process_group(
                             assignment_cache=assignment_boundaries,
                             split_renames=split_renames,
                             labels_current=labels_current,
-                            serving_groups=context.dated_label_serving_groups,
+                            serving_groups=getattr(context, "dated_label_serving_groups", None),
                         )
                 receipts = {
                     symbol: {

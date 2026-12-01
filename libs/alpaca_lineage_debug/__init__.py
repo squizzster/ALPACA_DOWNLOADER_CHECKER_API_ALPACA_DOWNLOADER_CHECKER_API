@@ -23,6 +23,13 @@ def accept_report(value, operation, *, allow_previous=False):
     binding = implementation_binding()
     bindings = [binding]
     current = tuple(binding[name] for name in ("debug", "policy_lab", "correlation_runtime", "lineage_runtime"))
+    if (allow_previous or operation == "coverage") and current == (29, 29, 116, 139):
+        # The dated market-label producer changed only production assignment
+        # publication. Completed diagnostic comparisons retain their own
+        # policy, selected observations and generation bindings.
+        binding = {**binding, "lineage_runtime": 138}
+        bindings.append(binding)
+        current = (29, 29, 116, 138)
     if (allow_previous or operation == "coverage") and current == (29, 29, 116, 138):
         # Recorded reports retain their policy and selected native observations.
         binding = {**binding, "policy_lab": 28, "correlation_runtime": 115, "lineage_runtime": 137}

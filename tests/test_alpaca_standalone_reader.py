@@ -738,6 +738,8 @@ class StandaloneReaderTests(unittest.TestCase):
                                 segment["observation_selection"] = "selected"
                 for kind, boundary in boundaries.items():
                     receipt["boundaries"][kind]["sha256"] = storage.document_digest(boundary)
+                receipt.pop("dated_label_completion", None)
+                receipt.pop("dated_label_plan", None)
                 storage.publish(
                     self.store,
                     self.root,
@@ -771,6 +773,8 @@ class StandaloneReaderTests(unittest.TestCase):
                     segment["observation_selection"] = "conflict"
         for kind, boundary in boundaries.items():
             receipt["boundaries"][kind]["sha256"] = storage.document_digest(boundary)
+        receipt.pop("dated_label_completion", None)
+        receipt.pop("dated_label_plan", None)
         storage.publish(
             self.store, self.root, storage.read_index(self.root), {"OLD": receipt}, {"OLD": boundaries}, {}
         )

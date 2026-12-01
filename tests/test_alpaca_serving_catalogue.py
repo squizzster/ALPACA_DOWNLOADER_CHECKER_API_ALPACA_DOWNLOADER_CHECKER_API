@@ -814,6 +814,10 @@ class ServingCatalogueTests(NativeCase):
         for symbol, identity in (("OLD", "c" * 64), ("NEW", "d" * 64)):
 
             def split(receipt, boundaries, symbol=symbol, identity=identity):
+                # This synthetic producer replaces the former group's label
+                # assignments, so its old dated-label handoff is inapplicable.
+                receipt.pop("dated_label_completion", None)
+                receipt.pop("dated_label_plan", None)
                 receipt["input_sources"] = {symbol: receipt["source_sha256"]}
                 receipt["dependencies"] = []
                 receipt["asset_ids"] = [symbol + "-id"]

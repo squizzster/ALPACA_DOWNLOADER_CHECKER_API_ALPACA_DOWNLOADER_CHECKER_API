@@ -3,13 +3,16 @@
 from pathlib import PurePosixPath
 from types import SimpleNamespace
 
-from .dated_labels import NAME, project_completed_group
+from .dated_labels import NAME, _paired_destination_routes, project_completed_group
+
+RULE_VERSION = 3
 
 
 def binding(previous, evidence):
     """Compact applicability inputs, not authentication of accepted payloads."""
     return {
         "producer": NAME,
+        "rule_version": RULE_VERSION,
         "sources": {name: item["source_sha256"] for name, item in previous.items()},
         "assignments": {name: item["boundaries"] for name, item in previous.items()},
         "requests": {name: item.get("pricing_request", {}) for name, item in previous.items()},
@@ -22,7 +25,7 @@ def applicable(previous):
     if not previous or not all(previous.values()):
         return False
     held = next(iter(previous.values())).get("dated_label_completion")
-    if held is None or held.get("producer") != NAME:
+    if held is None or held.get("producer") != NAME or held.get("rule_version", 1) != RULE_VERSION:
         return False
     if set(held["sources"]) != set(previous):
         return False
@@ -40,16 +43,19 @@ def applicable(previous):
 def possible(names, evidence):
     if len(names) < 2:
         return False
+    paired_routes = _paired_destination_routes(names, evidence)
     if len(names) == 2:
         actions = [action for facts in evidence.values() for action in facts.get("corporate_actions", ())]
-        if not any(
-            action.get("symbol") in names
+        if not paired_routes and not any(
+            (
+                action.get("symbol") in names
+                or action.get("action_type") == "name_change"
+                and {action.get("old_symbol"), action.get("new_symbol")} == set(names)
+            )
             and (action.get("ex_date") or action.get("effective_date") or action.get("process_date"))
             for action in actions
         ):
             return False
-        # In a pair, the dated-label producer uses a rename only for a round
-        # trip. A one-way rename cannot change labels even after a UUID join.
         edges = {
             (action["old_symbol"], action["new_symbol"])
             for action in actions
@@ -59,8 +65,25 @@ def possible(names, evidence):
             and action["old_symbol"] != action["new_symbol"]
         }
         left, right = names
-        return not edges or ((left, right) in edges and (right, left) in edges)
-    return any(
+        dated = {
+            (action["old_symbol"], action["new_symbol"])
+            for action in actions
+            if action.get("action_type") == "name_change"
+            and action.get("old_symbol")
+            and action.get("new_symbol")
+            and action["old_symbol"] != action["new_symbol"]
+            and (action.get("ex_date") or action.get("effective_date") or action.get("process_date"))
+        }
+        return (
+            bool(paired_routes)
+            or not edges
+            or (left, right) in edges
+            and (right, left) in edges
+            or len(edges) == 1
+            and edges == dated
+            and set(next(iter(edges))) == set(names)
+        )
+    return bool(paired_routes) or any(
         action.get("action_type") == "name_change"
         and action.get("old_symbol") in names
         and action.get("new_symbol") in names
@@ -219,7 +242,11 @@ def continue_plan(previous, evidence, reports):
         return None
     held = next(iter(previous.values()))
     completed = held.get("dated_label_plan")
-    if completed is None or any(item.get("dated_label_plan") != completed for item in previous.values()):
+    if (
+        completed is None
+        or held.get("dated_label_completion", {}).get("rule_version", 1) != RULE_VERSION
+        or any(item.get("dated_label_plan") != completed for item in previous.values())
+    ):
         return None
     actions = {name: list(facts.get("corporate_actions", ())) for name, facts in evidence.items()}
     if any(item.get("dated_label_completion", {}).get("actions") != actions for item in previous.values()):
@@ -227,7 +254,7 @@ def continue_plan(previous, evidence, reports):
     preferences = {(item["public_id"], item["alias"]): [] for item in completed["preferences"]}
     # This is new suffix evidence, not a reconstruction of accepted old periods.
     for reason in completed["reasons"]:
-        if "rename" not in reason:
+        if "rename" not in reason or reason.get("continuation") == "bounded_predecessor_only":
             continue
         source = reason["rename"][1]
         key = reason["public_id"], reason["mapped_alias"]
@@ -268,8 +295,10 @@ def validate_completion(receipt):
     if (
         not isinstance(completion, dict)
         or completion.get("producer") != NAME
-        or set(completion) - {"split_rename_evidence"}
+        or set(completion) - {"split_rename_evidence", "rule_version"}
         != {"producer", "sources", "assignments", "actions", "requests"}
+        or type(completion.get("rule_version", 1)) is not int
+        or completion.get("rule_version", 1) not in (1, 2, RULE_VERSION)
         or not isinstance(completion["sources"], dict)
         or "split_rename_evidence" in completion
         and not valid_evidence_binding(completion["split_rename_evidence"], completion["sources"].keys())

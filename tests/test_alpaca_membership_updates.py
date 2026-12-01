@@ -1059,6 +1059,28 @@ class ProductionMembershipTests(TestCase):
                     changes = adopted["results"][0]["membership_refinement"]["changes"]
                     self.assertEqual(len(changes), 4 * len(ADJUSTMENTS))
                     self.assertEqual({item["new_public_id"] for item in changes}, {target["security_id"]})
+                    # The membership replacement invalidates the former label
+                    # assignment binding. Complete that newly selected owner
+                    # once, without repeating the accepted membership work.
+                    with (
+                        patch.object(
+                            membership_updates,
+                            "refine",
+                            side_effect=AssertionError("accepted membership repeated"),
+                        ),
+                        patch(
+                            "libs.alpaca_lineage_build.retained_membership.donor_edges",
+                            side_effect=AssertionError("accepted edges reconstructed"),
+                        ),
+                    ):
+                        labelled = pipeline.run_lineage(store, ["OLD"], identity_client=client)
+                    self.assertEqual(labelled["failed"], 0, labelled)
+                    from libs.alpaca_lineage_build.label_updates import RULE_VERSION
+
+                    labelled_index = storage.read_index(root)
+                    for name in ("NEW", "OLD"):
+                        receipt = storage.read_receipt(root, name, labelled_index)
+                        self.assertEqual(receipt["dated_label_completion"]["rule_version"], RULE_VERSION)
                     with (
                         patch.object(
                             storage, "publish", side_effect=AssertionError("unchanged lineage republished")

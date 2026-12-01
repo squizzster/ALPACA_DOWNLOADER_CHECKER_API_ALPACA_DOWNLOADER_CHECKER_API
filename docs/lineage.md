@@ -478,6 +478,15 @@ Provider processing date cannot alone date the trading transition. Record missin
 Competing rename routes, overlapping direct periods or contrary dated alias actions preserve ambiguity. A uniquely
 directed round trip may prefer its temporary label within an observed contained interval if a provider split is
 effective at its start and return follows its end. Never extend the temporary label beyond that collision interval.
+A unique dated one-way rename may also prefer the bounded predecessor label where the successor endpoint is mapped
+backward across that entire observed predecessor run and continues afterward. Apply this only to the predecessor's
+actual source intervals. A reverse route, competing chain, different owner, noncontinuing successor or independently
+named successor action preserves the collision. The bounded predecessor decision never propagates into the regular-way
+successor suffix.
+The same bounded choice is available when independent parent actions name two destination labels for one nonempty
+destination CUSIP with identical event type, effective date, rate, record date and payable date. Their distinct
+processing dates must bracket the observed predecessor end, their source symbols/CUSIPs must be distinct completed
+group members, and the successor must continue afterward. Any changed term, route, owner or date preserves ambiguity.
 [Dated-label rule](../libs/alpaca_lineage_build/dated_labels.py)
 
 [Normal lineage processing](../libs/alpaca_lineage_build/label_updates.py) journals selected historical collisions.
@@ -491,7 +500,8 @@ Without a three-source rename pattern or two-source named dated action, skip ass
 accepted assignment metadata supplies remaining conditions. Whole-segment relabelling reads no prices. Interior
 splits assemble only required timestamps from manifest-selected physical views, sharing file aliases. No price
 comparison, ownership replay, provider requests or store scan. Receipt completion binds source/assignment
-generations, accepted request scopes and held actions. Owning source work invalidates changed bindings while
+generations, accepted request scopes, held actions and the generic label-rule version. A newer rule selects affected
+groups for one owning re-evaluation while legacy completion remains readable. Owning source work invalidates changed bindings while
 preserving produced labels. Consumers never clear or reconstruct stale handoffs. Applicable completion survives
 retry and journal recovery. An accepted prefix can carry the archive/rename relation onto newly owned
 continuing-label suffix rows without reconstructing historical decisions. Changed relevant observations/generations

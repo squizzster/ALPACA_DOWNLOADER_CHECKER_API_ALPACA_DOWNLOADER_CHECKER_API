@@ -111,12 +111,54 @@ class LabelCompletionTests(TestCase):
         }
         stamped = label_updates.stamp(previous, {"A": {"corporate_actions": []}}, ({}, []))
         self.assertTrue(label_updates.applicable(stamped))
+        stale = {"A": {**stamped["A"]}}
+        stale["A"]["dated_label_completion"] = {
+            key: value for key, value in stamped["A"]["dated_label_completion"].items() if key != "rule_version"
+        }
+        self.assertFalse(label_updates.applicable(stale))
         stamped["A"] = {**stamped["A"], "pricing_request": {"start": "2030-02-01"}}
         self.assertFalse(label_updates.applicable(stamped))
         self.assertNotEqual(
             stamped["A"]["dated_label_completion"],
             label_updates.binding(stamped, {"A": {"corporate_actions": []}}),
         )
+
+    def test_explicit_version_two_is_readable_but_selected_for_one_upgrade(self):
+        action = {
+            "action_type": "name_change",
+            "id": "rename",
+            "process_date": "2026-10-06",
+            "old_symbol": "A",
+            "new_symbol": "B",
+            "old_cusip": "111111111",
+            "new_cusip": "111111111",
+        }
+        evidence = {name: {"corporate_actions": [action]} for name in ("A", "B")}
+        previous = {
+            name: {
+                "symbol": name,
+                "source_sha256": character * 64,
+                "boundaries": {},
+                "pricing_request": {"start": "2026-10-01"},
+                "evidence": evidence[name],
+            }
+            for name, character in (("A", "a"), ("B", "b"))
+        }
+        stamped = label_updates.stamp(previous, evidence, ({}, []))
+        version_two = {
+            name: {
+                **receipt,
+                "dated_label_completion": {
+                    **receipt["dated_label_completion"],
+                    "rule_version": 2,
+                },
+            }
+            for name, receipt in stamped.items()
+        }
+        for receipt in version_two.values():
+            label_updates.validate_completion(receipt)
+        self.assertFalse(label_updates.applicable(version_two))
+        self.assertTrue(label_updates.pending(version_two, evidence))
 
     def test_failure_before_journal_preserves_completed_projection_for_retry(self):
         store, client, evidence = self.fixture()

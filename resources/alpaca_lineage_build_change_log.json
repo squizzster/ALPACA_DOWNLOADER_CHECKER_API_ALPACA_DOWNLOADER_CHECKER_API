@@ -814,5 +814,10 @@
       "Publish correlation policy 109 with generic reused-label history rules and preserve applicable completed prior policy decisions.",
       "Transport retained native symbol observations into selected inference and validate version-7 resumed source ownership handoffs."
     ]
+  },
+  {
+    "modifications": [
+      "Prefer a bounded own-label predecessor over a successor endpoint mapped backward across the same dates when supported by either a unique dated rename or independently sourced, identically termed same-CUSIP destination actions whose processing dates bracket the predecessor end. Preserve ambiguity for reverse routes, competing chains, changed terms, different owners, noncontinuing successors and independently named successor activity. Version the completed dated-label binding so affected groups re-evaluate once without repeating ownership or numerical decisions; retain compatible completed diagnostics and pre-cache operation-context resumes."
+    ]
   }
 ]

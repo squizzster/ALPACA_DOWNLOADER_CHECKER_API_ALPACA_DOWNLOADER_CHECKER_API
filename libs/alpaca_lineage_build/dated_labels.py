@@ -55,6 +55,144 @@ def _roundtrip(spans, edges, actions, evidence):
     return preferences, reasons
 
 
+def _paired_destination_routes(labels, evidence):
+    """Return ordered aliases from independently sourced identical events."""
+    candidates = []
+    for facts in evidence.values():
+        for action in facts.get("corporate_actions", ()):
+            rate = action.get("new_rate", action.get("rate"))
+            event_date = action.get("effective_date") or action.get("ex_date")
+            if (
+                action.get("action_type") == "name_change"
+                or action.get("new_symbol") not in labels
+                or action.get("source_symbol") not in labels
+                or not action.get("id")
+                or not action.get("new_cusip")
+                or not action.get("source_cusip")
+                or not event_date
+                or not action.get("process_date")
+                or not action.get("record_date")
+                or not action.get("payable_date")
+                or rate is None
+            ):
+                continue
+            candidates.append((action, event_date, rate))
+    routes = defaultdict(list)
+    for before, before_event, before_rate in candidates:
+        for after, after_event, after_rate in candidates:
+            old, new = before["new_symbol"], after["new_symbol"]
+            if (
+                old == new
+                or before.get("id") == after.get("id")
+                or before["source_symbol"] == after["source_symbol"]
+                or before["source_cusip"] == after["source_cusip"]
+                or before["process_date"] >= after["process_date"]
+                or before["action_type"] != after["action_type"]
+                or before["new_cusip"] != after["new_cusip"]
+                or before_event != after_event
+                or before_rate != after_rate
+                or before["record_date"] != after["record_date"]
+                or before["payable_date"] != after["payable_date"]
+            ):
+                continue
+            routes[old, new].append((before, after, before_event))
+    return routes
+
+
+def _route_support(edges, actions, paired_routes):
+    routes = defaultdict(list)
+    for edge in edges:
+        routes[edge].append({"kind": "name_change", "actions": actions[edge]})
+    for edge, pairs in paired_routes.items():
+        for before, after, event_date in pairs:
+            routes[edge].append(
+                {
+                    "kind": "paired_destination_event",
+                    "actions": [before, after],
+                    "before": before,
+                    "after": after,
+                    "event_date": event_date,
+                }
+            )
+    return routes
+
+
+def _route_applies_to_predecessor_end(support, predecessor_end):
+    if support["kind"] == "name_change":
+        return any(
+            action.get("ex_date") or action.get("effective_date") or action.get("process_date")
+            for action in support["actions"]
+        )
+    return (
+        support["kind"] == "paired_destination_event"
+        and support["before"]["process_date"] <= predecessor_end < support["after"]["process_date"]
+        and predecessor_end < support["event_date"]
+    )
+
+
+def _backfilled_successor_prefix(spans, intervals, routes, evidence):
+    """Prefer a bounded predecessor over a successor endpoint mapped backward.
+
+    A unique dated provider route and a longer successor source support only the
+    predecessor's actually observed intervals. Reverse routes, competing chains
+    and independently named successor activity remain explicit ambiguity.
+    """
+    outgoing, incoming = defaultdict(set), defaultdict(set)
+    for old, new in routes:
+        outgoing[old].add(new)
+        incoming[new].add(old)
+    preferences, reasons = defaultdict(set), []
+    for old, new in sorted(routes):
+        if (new, old) in routes or len(outgoing[old]) != 1 or len(incoming[new]) != 1:
+            continue
+        for (pid, label), (old_first, old_last) in spans.items():
+            if label != old or (pid, new) not in spans:
+                continue
+            new_first, new_last = spans[pid, new]
+            if not new_first <= old_first <= old_last < new_last:
+                continue
+            supports = [
+                support for support in routes[old, new] if _route_applies_to_predecessor_end(support, old_last)
+            ]
+            if not supports:
+                continue
+            route_actions = [action for support in supports for action in support["actions"]]
+            contrary = any(
+                action not in route_actions
+                and (action.get("symbol") == new or action.get("new_symbol") == new)
+                and old_first
+                <= (action.get("ex_date") or action.get("effective_date") or action.get("process_date") or "")
+                <= old_last
+                for facts in evidence.values()
+                for action in facts.get("corporate_actions", ())
+            )
+            if contrary:
+                continue
+            for lower, upper in intervals[pid, old]:
+                if new_first <= lower <= upper <= old_last:
+                    preferences[pid, new].add((lower, upper, old))
+            if preferences[pid, new]:
+                reasons.append(
+                    {
+                        "public_id": pid,
+                        "mapped_alias": new,
+                        "supported_label": old,
+                        "rename": [old, new],
+                        "observed_span": [old_first, old_last],
+                        "continuation": "bounded_predecessor_only",
+                        "route_support": sorted({support["kind"] for support in supports}),
+                        "reason": "A unique dated provider route and a bounded own-label predecessor run are more specific than a backfilled successor endpoint.",
+                        "limits": "Only directly observed predecessor intervals are selected; reverse routes, competing chains, different destination terms, a noncontinuing successor and independently named successor activity preserve ambiguity.",
+                    }
+                )
+    return preferences, reasons
+
+
+def _merge_preferences(target, additions):
+    for key, values in additions.items():
+        target[key].update(values)
+
+
 def plan(reports, evidence, *, requests=None):
     """Return dated label preferences from held metadata, including limitations."""
     edges = set()
@@ -66,14 +204,27 @@ def plan(reports, evidence, *, requests=None):
                 if old and new and old != new:
                     edges.add((old, new))
                     actions[old, new].append(action)
+    paired_routes = _paired_destination_routes(reports, evidence)
+    routes = _route_support(edges, actions, paired_routes)
     action_pair = len(reports) == 2 and any(
         action.get("symbol") in reports
         and (action.get("ex_date") or action.get("effective_date") or action.get("process_date"))
         for facts in evidence.values()
         for action in facts.get("corporate_actions", ())
     )
-    if not action_pair and (
-        len(reports) < 3 or not any(old in reports and new in reports for old, new in edges)
+    dated_direct_pair = len(reports) == 2 and any(
+        old in reports
+        and new in reports
+        and any(
+            action.get("ex_date") or action.get("effective_date") or action.get("process_date")
+            for action in actions[old, new]
+        )
+        for old, new in routes
+    )
+    if (
+        not action_pair
+        and not dated_direct_pair
+        and (len(reports) < 3 or not any(old in reports and new in reports for old, new in routes))
     ):
         return {}, []
     intervals = defaultdict(list)
@@ -91,9 +242,12 @@ def plan(reports, evidence, *, requests=None):
                 if cusip:
                     cusips[key].add(cusip)
     spans = {key: (min(a for a, _ in parts), max(b for _, b in parts)) for key, parts in intervals.items()}
+    backfilled, backfilled_reasons = _backfilled_successor_prefix(spans, intervals, routes, evidence)
     if action_pair:
-        if edges:
+        if routes:
             preferences, reasons = _roundtrip(spans, edges, actions, evidence)
+            _merge_preferences(preferences, backfilled)
+            reasons.extend(backfilled_reasons)
             return {key: sorted(value) for key, value in preferences.items()}, reasons
         preferences, reasons = {}, []
         left, right = sorted(reports)
@@ -140,6 +294,8 @@ def plan(reports, evidence, *, requests=None):
         outgoing[old].add(new)
         incoming[new].add(old)
     preferences, reasons = _roundtrip(spans, edges, actions, evidence)
+    _merge_preferences(preferences, backfilled)
+    reasons.extend(backfilled_reasons)
     for old, new in sorted(edges):
         if len(outgoing[old]) != 1 or len(incoming[new]) != 1:
             continue

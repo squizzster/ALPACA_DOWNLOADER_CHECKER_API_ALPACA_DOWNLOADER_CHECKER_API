@@ -247,7 +247,11 @@ class IncrementalServingTests(NativeCase):
         self.add_symbol("NEW", [])
         self.build_rename()
 
-        def alias(_, boundaries):
+        def alias(receipt, boundaries):
+            # This synthetic producer changes a label-bearing assignment. It
+            # cannot carry the former dated-label applicability binding.
+            receipt.pop("dated_label_completion", None)
+            receipt.pop("dated_label_plan", None)
             for boundary in boundaries.values():
                 for view in boundary["adjustments"]:
                     if view["adjustment"] == "all":

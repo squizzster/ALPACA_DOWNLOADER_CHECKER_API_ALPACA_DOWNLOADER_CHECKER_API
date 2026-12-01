@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
-from libs.alpaca_lineage_build import dated_labels, observations
+from libs.alpaca_lineage_build import dated_labels, label_updates, observations
 from libs.alpaca_pricing_download.contract import ADJUSTMENTS
 
 
@@ -249,13 +249,16 @@ class ActionSupportedLabelTests(TestCase):
             self.assertFalse(dated_labels.project({}, reports, evidence)[1]["changes"], change)
 
     def test_action_supported_plan_does_not_extend_into_alias_only_future(self):
-        from libs.alpaca_lineage_build.label_updates import continue_plan, encode_plan
+        from libs.alpaca_lineage_build.label_updates import RULE_VERSION, continue_plan, encode_plan
 
         reports, evidence = self.pair()
         decision = dated_labels.plan(reports, evidence)
         actions = {name: list(facts.get("corporate_actions", ())) for name, facts in evidence.items()}
         previous = {
-            name: {"dated_label_plan": encode_plan(decision), "dated_label_completion": {"actions": actions}}
+            name: {
+                "dated_label_plan": encode_plan(decision),
+                "dated_label_completion": {"actions": actions, "rule_version": RULE_VERSION},
+            }
             for name in reports
         }
         future = deepcopy(reports["MAPPED"])
@@ -328,3 +331,184 @@ class RoundTripLabelTests(TestCase):
             else:
                 actions[1]["process_date"] = "2030-01-03"
             self.assertFalse(dated_labels.project({}, reports, evidence)[1]["changes"], change)
+
+
+class BackfilledSuccessorLabelTests(TestCase):
+    def fixture(self):
+        _inputs, reports, _evidence = fixture()
+        reports = {"TEMP": deepcopy(reports["OLD"]), "REGULAR": deepcopy(reports["ALIAS"])}
+        for source, report in reports.items():
+            for segment in report["correlated"]["segments"]:
+                segment["historical_symbol"] = source
+                temporary = segment["from"] <= "2030-01-02"
+                segment["observation_tickers"] = ["REGULAR", "TEMP"] if temporary else ["REGULAR"]
+                segment["observation_selection"] = (
+                    "selected" if source == "TEMP" or not temporary else "superseded"
+                )
+        action = {
+            "action_type": "name_change",
+            "old_symbol": "TEMP",
+            "new_symbol": "REGULAR",
+            "process_date": "2030-01-03",
+        }
+        return reports, {"TEMP": {"corporate_actions": [action]}}
+
+    def paired_destination_fixture(self):
+        reports, _evidence = self.fixture()
+        for parent in ("PARENT_A", "PARENT_B"):
+            report = deepcopy(reports["TEMP"])
+            for segment in report["correlated"]["segments"]:
+                segment["historical_symbol"] = parent
+                segment["security_identity"] = {"security_id": parent.lower()}
+                segment["observation_tickers"] = [parent]
+            reports[parent] = report
+        common = {
+            "action_type": "spin_off",
+            "new_cusip": "DEST12345",
+            "new_rate": 0.1,
+            "ex_date": "2030-01-03",
+            "record_date": "2030-01-01",
+            "payable_date": "2030-01-02",
+        }
+        before = {
+            **common,
+            "id": "before-event",
+            "new_symbol": "TEMP",
+            "process_date": "2030-01-02",
+            "source_symbol": "PARENT_A",
+            "source_cusip": "PARENT001",
+        }
+        after = {
+            **common,
+            "id": "after-event",
+            "new_symbol": "REGULAR",
+            "process_date": "2030-01-03",
+            "source_symbol": "PARENT_B",
+            "source_cusip": "PARENT002",
+        }
+        return reports, {
+            "PARENT_A": {"corporate_actions": [before]},
+            "PARENT_B": {"corporate_actions": [after]},
+        }
+
+    def test_unique_one_way_rename_prefers_bounded_predecessor_over_backfilled_successor(self):
+        reports, evidence = self.fixture()
+        self.assertTrue(label_updates.possible(reports, evidence))
+        original = deepcopy(reports)
+        with patch("builtins.open", side_effect=AssertionError("no storage or research access")):
+            output, trace = dated_labels.project({}, reports, evidence)
+        self.assertTrue(trace["changes"])
+        self.assertEqual(original, reports)
+        self.assertIn("backfilled successor", trace["reasons"][0]["reason"])
+        for source, report in output.items():
+            for before, after in zip(
+                reports[source]["correlated"]["segments"], report["correlated"]["segments"]
+            ):
+                expected = ["TEMP"] if before["from"] <= "2030-01-02" else ["REGULAR"]
+                self.assertEqual(expected, after["observation_tickers"])
+                self.assertEqual(
+                    {key: value for key, value in before.items() if key != "observation_tickers"},
+                    {key: value for key, value in after.items() if key != "observation_tickers"},
+                )
+        decision = dated_labels.plan(reports, evidence)
+        actions = {name: list(value.get("corporate_actions", ())) for name, value in evidence.items()}
+        previous = {
+            name: {
+                "dated_label_plan": label_updates.encode_plan(decision),
+                "dated_label_completion": {
+                    "actions": actions,
+                    "rule_version": label_updates.RULE_VERSION,
+                },
+            }
+            for name in reports
+        }
+        self.assertFalse(any(label_updates.continue_plan(previous, evidence, reports)[0].values()))
+
+    def test_identically_termed_same_cusip_destination_actions_support_the_bounded_predecessor(self):
+        reports, evidence = self.paired_destination_fixture()
+        self.assertTrue(label_updates.possible(reports, evidence))
+        output, trace = dated_labels.project({}, reports, evidence)
+        self.assertTrue(trace["changes"])
+        reason = next(item for item in trace["reasons"] if item["supported_label"] == "TEMP")
+        self.assertEqual(reason["route_support"], ["paired_destination_event"])
+        for source in ("TEMP", "REGULAR"):
+            for segment in output[source]["correlated"]["segments"]:
+                expected = ["TEMP"] if segment["from"] <= "2030-01-02" else ["REGULAR"]
+                self.assertEqual(segment["observation_tickers"], expected)
+
+    def test_paired_destination_route_requires_every_generic_term(self):
+        for change in (
+            "cusip",
+            "rate",
+            "event_date",
+            "record_date",
+            "payable_date",
+            "process_order",
+            "parent_symbol",
+            "parent_cusip",
+        ):
+            reports, evidence = self.paired_destination_fixture()
+            before = evidence["PARENT_A"]["corporate_actions"][0]
+            after = evidence["PARENT_B"]["corporate_actions"][0]
+            if change == "cusip":
+                after["new_cusip"] = "OTHER1234"
+            elif change == "rate":
+                after["new_rate"] = 0.2
+            elif change == "event_date":
+                after["ex_date"] = "2030-01-04"
+            elif change == "record_date":
+                after["record_date"] = "2029-12-31"
+            elif change == "payable_date":
+                after["payable_date"] = "2030-01-04"
+            elif change == "process_order":
+                before["process_date"] = after["process_date"]
+            elif change == "parent_symbol":
+                after["source_symbol"] = before["source_symbol"]
+            else:
+                after["source_cusip"] = before["source_cusip"]
+            with self.subTest(change=change):
+                self.assertFalse(dated_labels.project({}, reports, evidence)[1]["changes"])
+
+    def test_competing_or_independent_evidence_preserves_explicit_ambiguity(self):
+        for change in ("reverse", "route", "owner", "no_continuation", "successor_action"):
+            reports, evidence = self.fixture()
+            actions = evidence["TEMP"]["corporate_actions"]
+            if change == "reverse":
+                actions.append(
+                    {
+                        "action_type": "name_change",
+                        "old_symbol": "REGULAR",
+                        "new_symbol": "TEMP",
+                        "process_date": "2030-01-04",
+                    }
+                )
+            elif change == "route":
+                actions.append(
+                    {
+                        "action_type": "name_change",
+                        "old_symbol": "TEMP",
+                        "new_symbol": "OTHER",
+                        "process_date": "2030-01-03",
+                    }
+                )
+            elif change == "owner":
+                for segment in reports["REGULAR"]["correlated"]["segments"]:
+                    segment["security_identity"] = {"security_id": "other"}
+            elif change == "no_continuation":
+                reports["REGULAR"]["correlated"]["segments"] = [
+                    segment
+                    for segment in reports["REGULAR"]["correlated"]["segments"]
+                    if segment["from"] <= "2030-01-02"
+                ]
+            else:
+                evidence["REGULAR"] = {
+                    "corporate_actions": [
+                        {
+                            "action_type": "cash_dividend",
+                            "symbol": "REGULAR",
+                            "ex_date": "2030-01-02",
+                        }
+                    ]
+                }
+            with self.subTest(change=change):
+                self.assertFalse(dated_labels.project({}, reports, evidence)[1]["changes"])
