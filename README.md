@@ -12,6 +12,21 @@ Requires Unix, Python 3.11, `flock` and `America/New_York` timezone data. Acquis
 - [Operations](docs/operations.md) — daily updates, cutoffs, registry Git behavior, recovery and focused maintenance.
 - [CLI reporting](docs/cli-reporting.md) — exit codes, warnings, lock waits, heartbeats and debug traces.
 
+> **Retained lineage rule-change gotcha:** If a new lineage inference rule should revise a known already-published
+> group but its accepted inputs are otherwise unchanged, the normal updater will correctly skip it. Before
+> re-exporting, first run this for every known affected group:
+>
+> ```bash
+> ./alpaca-cli-eod lineage update \
+>   --store data_pricing \
+>   --symbol TICKER \
+>   --through YYYY-MM-DD \
+>   --no-pricing-acquisition
+> ```
+>
+> The symbol selects its complete indexed group and the date is the store's accepted cutoff. See
+> [retained rule-change adoption](docs/operations.md#retained-lineage-rule-change-adoption).
+
 ## Read and export data
 
 - [Public API](docs/public-api.md) — ticker ambiguity, public IDs, online availability and snapshot reads with `DataLibrary` and `StandaloneReader`.

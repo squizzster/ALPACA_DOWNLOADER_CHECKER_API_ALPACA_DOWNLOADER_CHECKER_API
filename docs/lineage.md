@@ -500,15 +500,18 @@ Without a three-source rename pattern or two-source named dated action, skip ass
 accepted assignment metadata supplies remaining conditions. Whole-segment relabelling reads no prices. Interior
 splits assemble only required timestamps from manifest-selected physical views, sharing file aliases. No price
 comparison, ownership replay, provider requests or store scan. Receipt completion binds source/assignment
-generations, accepted request scopes, held actions and the generic label-rule version. A newer rule selects affected
-groups for one owning re-evaluation while legacy completion remains readable. Owning source work invalidates changed bindings while
+generations, accepted request scopes, held actions and the generic label-rule version. Once an affected group is
+selected, a newer rule version selects one owning re-evaluation while legacy completion remains readable. A rule
+code change alone does not schedule an otherwise unchanged retained group; follow
+[retained lineage rule-change adoption](operations.md#retained-lineage-rule-change-adoption). Owning source work
+invalidates changed bindings while
 preserving produced labels. Consumers never clear or reconstruct stale handoffs. Applicable completion survives
 retry and journal recovery. An accepted prefix can carry the archive/rename relation onto newly owned
 continuing-label suffix rows without reconstructing historical decisions. Changed relevant observations/generations
 select owning work. Legacy research annotations supply no evidence.
 
-For a published collision following a [split between two renames](#name-changes), run
-`alpaca-cli-eod lineage update --symbol TICKER --no-pricing-acquisition` at stored cutoff. Use group native events,
+For a known published collision, including one following a [split between two renames](#name-changes), select the
+otherwise unchanged complete group through the focused rule-adoption workflow at its stored cutoff. Use group native events,
 accepted public membership, request mapping and dated assignments. If the successor starts at recorded departure and
 the old mapped source spans it, close the retired route and correct affected CUSIP, UUID and ticker when supported.
 Preserve selected numerical source in every view. Serving projects corrected ticker ranges from accepted session

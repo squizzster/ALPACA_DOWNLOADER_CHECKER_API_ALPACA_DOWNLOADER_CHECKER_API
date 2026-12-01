@@ -332,6 +332,33 @@ prices. History starts in 2016 unless `--from` selects a later date. Before regi
 acquisition rejects starts before 2016, after the resolved final session, or excluding held observations.
 Follow [setup](#adopt-or-reconstruct-an-existing-store) for missing boundaries.
 
+### Retained lineage rule-change adoption
+
+Changing a lineage inference rule or its completion version does not itself schedule an already-published group
+whose indexed membership, source generations and other accepted inputs are unchanged. This is intentional: the
+daily planner trusts completed handoffs and does not crawl every receipt for internal sub-rule versions. Repeating
+the daily update therefore cannot adopt the new rule for that otherwise unchanged group.
+
+For each known affected group, first run the focused owning update at the store's accepted cutoff:
+
+```bash
+./alpaca-cli-eod lineage update \
+  --store data_pricing \
+  --symbol TICKER \
+  --through YYYY-MM-DD \
+  --no-pricing-acquisition
+```
+
+`--symbol` selects the complete current indexed group, not only that ticker. The focused owner evaluates the new
+generic rule while preserving applicable completed ownership, membership, pricing and numerical decisions; it also
+publishes the resulting serving generation. `--no-pricing-acquisition` prevents dependency-price acquisition but
+does not promise that missing required metadata can be inferred without its owning request. Stop if a rule-only
+adoption unexpectedly expands into upstream pricing, ownership or universe work. Regenerate metadata and consumer
+exports from the newly published generation; another daily update is not required solely for this correction.
+
+A fresh installation naturally uses the current rule. If a rule may affect unknown retained groups, add an explicit
+compact migration selector rather than scanning receipts or repeatedly running the daily updater.
+
 Selected lineage updates use provider observations and applicable completed decisions. They reject
 `--event-supplements` and fact-backed API inputs. Research documents supply neither runtime owners nor
 event interpretations. Use external references in the
