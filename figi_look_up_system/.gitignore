@@ -1,0 +1,7 @@
+/state/
+/http_cache/
+/runs/
+/.run.lock
+/test_tmp/
+__pycache__/
+*.py[cod]

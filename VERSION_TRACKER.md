@@ -26,6 +26,7 @@ Runtime versions come from the owning constant and its JSON changelog. Validator
 | [Lineage rule tool](libs/alpaca_lineage_debug/__init__.py): `VERSION` | [Debug history](resources/alpaca_lineage_debug_change_log.json) |
 | [Parquet export](libs/alpaca_bloodhound_export/__init__.py): `VERSION` | [Export history](resources/alpaca_bloodhound_export_change_log.json) |
 | [CIK lookup system](cik_look_up_system/lookup.py): `VERSION` | [CIK history](cik_look_up_system/change_log.json) |
+| [OpenFIGI evidence experiment](figi_look_up_system/figi.py): `VERSION` | [FIGI experiment history](figi_look_up_system/change_log.json) |
 
 ## Compatibility
 

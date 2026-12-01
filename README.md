@@ -34,6 +34,7 @@ Requires Unix, Python 3.11, `flock` and `America/New_York` timezone data. Acquis
 - [Standalone Bloodhound converter](bloodhound_app/README.md) — inputs, adjustment arithmetic, Parquet schema and partial publication.
 - [Business-equity baseline](IS_ELIGIBLE_LISTED_BUSINESS_EQUITY/README.md) — resolved IDs and group evidence for subsequent eligibility assessment.
 - [Update-to-enriched-Bloodhound runbook](cik_look_up_system/README.md#update-to-an-audited-enriched-bloodhound-publication) — completed update, generation-bound metadata/CIK import, native Parquet, enrichment, audits and optional delivery.
+- [OpenFIGI evidence experiment](figi_look_up_system/README.md) — retain exact OpenFIGI mapping request scopes and responses, including provider-only listed/unlisted visibility evidence, without production integration.
 
 ## Understand and change the system
 

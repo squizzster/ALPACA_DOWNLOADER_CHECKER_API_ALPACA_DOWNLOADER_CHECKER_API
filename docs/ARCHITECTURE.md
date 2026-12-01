@@ -88,6 +88,7 @@ sequence.
 | [IS_ELIGIBLE_LISTED_BUSINESS_EQUITY](../IS_ELIGIBLE_LISTED_BUSINESS_EQUITY/) | Independent consumer exporting public-reader identity metadata and group evidence without prices or eligibility assessments. |
 | [bloodhound_app](../bloodhound_app/README.md) | Bloodhound conversion from shared public catalogue histories, completed CSV exports or legacy files. Owns the numerical projection, Parquet schema, and [EOD event writer](../bloodhound_app/eod_stream.py). |
 | [cik_look_up_system](../cik_look_up_system/README.md) | Independent dated Massive metadata observations, export-bound SQLite storage and optional generation-matched enrichment of completed Bloodhound Parquet/report pairs. |
+| [figi_look_up_system](../figi_look_up_system/README.md) | Independent bounded OpenFIGI acquisition with exact request-scope and full response evidence, resumable provider-only expanded-universe retention, optional offline comparison and no production consumer. |
 | [alpaca_end_of_day](../alpaca_end_of_day/) | Public API, shared history assembly, CSV exports, reader adapters. |
 | [alpaca_cli](../libs/alpaca_cli/) | Canonical parser/dispatch, progress adapters and post-update recovery-registry Git commits/pushes. |
 | [alpaca_heartbeat](../libs/alpaca_heartbeat/) | Shared opt-in stderr lifecycle timer, protocol encoding and consumption. |

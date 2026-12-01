@@ -1,0 +1,22 @@
+[
+  {
+    "modifications": [
+      "Introduce an independent OpenFIGI experiment that selects only requested promoted share-class FIGIs from one completed CIK import, binds every result to that exact source selection, rate-limits authenticated mapping to 250 requests per 60-second provider window, commits deterministic 100-job batches for resumable operations of up to 25,000 FIGIs, versions exact provider responses in SQLite, and exposes read-only lookup, statistics and separate Alpaca/Massive/OpenFIGI comparison and search without changing pricing, lineage, serving or exports."
+    ]
+  },
+  {
+    "modifications": [
+      "Add an explicit all-FIGI selection and minimal unfiltered share-class mapping jobs; install each completed raw HTTPS response atomically under the MD5 of its canonical POST request using the CIK-compatible cache envelope; persist rate reservations, serialize live updates, bind interpreted observations to their cache entries, and migrate schema-1 SQLite state without repeating accepted OpenFIGI work."
+    ]
+  },
+  {
+    "modifications": [
+      "Retain the exact OpenFIGI request scope on every SQL observation, including the includeUnlistedEquities flag and optional exchange or MIC filters; derive default-visible, expanded-only and unresolved visibility solely from paired OpenFIGI observations; and support idempotent provider-only import of an accepted raw mapping cache without repeating HTTP or linking its evidence to another provider."
+    ]
+  },
+  {
+    "modifications": [
+      "Add a resumable provider-only expanded-universe update that selects distinct share-class FIGIs from one accepted CIK-import selector, retains no upstream rows or links, carries every completed includeUnlistedEquities observation, and commits each missing 100-job cache response independently; admit HTTP 200 mapping caches only after response-shape and provider-identity validation, retrying truncated or malformed transient bodies without retaining partial evidence."
+    ]
+  }
+]
