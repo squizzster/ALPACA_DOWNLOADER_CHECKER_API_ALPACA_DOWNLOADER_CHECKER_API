@@ -46,6 +46,28 @@ An explicitly selected `includeUnlistedEquities=true` run is a separate provider
 result set rather than narrowing it. Provider responses are retained as observed. OpenFIGI has no as-of mapping
 parameter, so every observation retains its UTC retrieval time.
 
+### Provider evidence and local market classification
+
+Country and market selection belongs after acquisition. The FIGI subsystem retains every OpenFIGI record in the
+accepted response; an offline analysis may project a US-market subset without deleting or rewriting cache files,
+observations, `response_json` or `record_json`. That projection remains a FIGI-subsystem interpretation. It does
+not alter Alpaca, Massive or CIK evidence and does not establish lineage.
+
+A complete US-market projection must not use `records.exchange_code = 'US'` alone. Share-class mapping can return
+both country/market composite records and venue-level records. In OpenFIGI's equity hierarchy, `US` identifies the
+United States composite row, while individual US venues have their own exchange codes. A complete local
+classification therefore joins each returned `exchCode` to a retained, versioned copy of OpenFIGI's
+[exchange-code reference](https://www.openfigi.com/about/exchange-codes) and selects reference entries whose
+provider `composite_code` or ISO country code is `US`. The reference retrieval time and digest belong with the
+derived classification so its result is reproducible. Until that reference is retained under an explicit
+boundary, this experiment has no authoritative `is_us_market` column or view.
+
+`is_us_market` means only that OpenFIGI places the returned representation in its US market hierarchy. It does
+not mean US issuer, incorporation or domicile, US security nationality, primary listing, current activity or
+agreement with another provider. Those are separate questions requiring their own admissible evidence. This
+distinction follows OpenFIGI's documented separation of
+[share-class, composite and venue levels](https://www.openfigi.com/about/allocation-rules).
+
 Schema 3 makes the provider request context directly queryable on every `observations` row:
 `request_options_json`, `include_unlisted_equities`, `exchange_code` and `mic_code`. The SQL view
 `openfigi_visibility` considers only current OpenFIGI observations and their OpenFIGI records—never source,
@@ -171,8 +193,9 @@ OpenFIGI exchange codes, parse A/B/C from names, or turn agreement into security
   class field.
 - `includeUnlistedEquities` includes both unlisted and delisted equity instruments. The response has no field
   that distinguishes those states, so `expanded_only` must not be renamed to active, inactive or delisted.
-- A share-class FIGI can produce many composites, tickers, exchanges and venue FIGIs. OpenFIGI excludes unlisted
-  equities by default; that provider-default evidence limit is retained rather than hidden by acquisition logic.
+- A share-class FIGI can produce both composite-level and venue-level records across many tickers and exchanges.
+  OpenFIGI excludes unlisted equities by default; that provider-default evidence limit is retained rather than
+  hidden by acquisition logic.
 - Provider agreement corroborates an identifier mapping but does not prove Alpaca lineage membership.
 - Promotion requires an explicit consumer, freshness policy, full interruption design, scale measurements and a
   separate authorization. The experimental database itself is not a production handoff.
