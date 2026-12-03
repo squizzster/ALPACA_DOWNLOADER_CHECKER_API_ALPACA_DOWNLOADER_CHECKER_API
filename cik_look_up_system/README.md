@@ -100,8 +100,8 @@ catalogue.
 
    A successful enriched publication requires successful producer completion and
    audit results for both the immutable numerical source and the derived output.
-   An audit screening candidate is not itself a failed integrity check; inspect the
-   audit's reported status and counts.
+   The [audit guide](../docs/exports.md#bloodhound-integrity-audit) explains screening candidates
+   and the import-registration check that a fresh export skips.
 
 The canonical publication is each Parquet file together with its adjacent report.
 An optional `/tmp` copy is only a delivery copy, not a new publication. Deliver the
@@ -234,6 +234,26 @@ to re-prove its report. The standard offline audit can consume the new pair:
 ./alpaca-cli-eod audit bloodhound \
   --parquet exports/<enriched-name>.parquet
 ```
+
+## Filter securities in an enriched Parquet
+
+The Parquet's `ohlcv_series_id` identifies a lineage security across ticker changes. A CIK can be
+shared by several securities. Apply exchange, security type and CIK conditions to the same dated
+row, then count distinct series IDs. From the repository root, this DuckDB query counts Nasdaq and
+NYSE common stocks with a CIK across the enriched file's full history.
+
+```sql
+SELECT count(DISTINCT ohlcv_series_id) AS securities, count(*) AS price_rows
+FROM read_parquet('exports/<enriched-name>.parquet')
+WHERE exchange IN ('XNAS', 'XNYS')
+  AND security_type = 'CS'
+  AND nullif(trim(cik), '') IS NOT NULL;
+```
+
+For a single session, add `AND date = DATE 'YYYY-MM-DD'` using the trading date of interest.
+To export matching price rows, select all 18 columns with the same predicate and write them to a
+new file using the source Arrow schema and metadata. This keeps only the dates that qualify for
+each security. The full publication's report stays with the file whose checksum it records.
 
 ## Dated ticker observations in SQLite
 

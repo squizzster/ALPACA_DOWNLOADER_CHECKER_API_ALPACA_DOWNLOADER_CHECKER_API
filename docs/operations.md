@@ -308,15 +308,22 @@ refresh may invalidate coverage. Disabling acquisition leaves obligations pendin
 
 Transport failures stay pending with a five-minute retry delay. `update --retry-blocked` releases access
 denials and exact rejections and bypasses transport delays. Cutoffs still apply. Restrictions follow
-complete groups across commands and daily/standalone phases. Independent groups can finish. Standalone
-lineage reports unsatisfied coverage/check work for daily update to finish. Correction approval stays
-generation-bound after summary removal.
+complete groups across commands and daily/standalone phases. Independent groups can finish. Correction
+approval stays generation-bound after summary removal.
 [Rejected auxiliary exception](lineage.md#missing-auxiliary-prices)
 
-After interruption, rerun the owning producer and retain selected artifacts, locks and journals. An older
-target cannot restart a larger unfinished acquisition. Discard or reconstruct disposable hints only after
-an authorized out-of-band restore/import with producers stopped. Keep receipts, locks, journals and
-`universe_updates.sqlite3`. Rebuild the summary separately. Test restoration away from the live store.
+If the outstanding work is lineage publication for known tickers, one
+`./alpaca-cli-eod lineage update --symbol TICKER_A --symbol TICKER_B --through YYYY-MM-DD`
+selects their complete indexed groups. Standalone lineage reports any outstanding pricing coverage or
+history check for the daily update to finish. To resume an interrupted daily update, run
+`./alpaca-cli-eod update --through YYYY-MM-DD` with its original cutoff. When prices already cover
+that cutoff, pending lineage can reuse its saved matching price check while its recorded bindings apply.
+[Pricing recovery conditions](technical-contracts.md#pricing-acquisition-and-continuation)
+
+Keep selected artifacts, receipts, locks, journals and `universe_updates.sqlite3` during recovery.
+An older target cannot restart a larger unfinished acquisition. Discard or reconstruct disposable hints
+only after an authorized out-of-band restore/import with producers stopped. Rebuild the summary
+separately. Test restoration away from the live store.
 
 ## Focused standalone work
 
