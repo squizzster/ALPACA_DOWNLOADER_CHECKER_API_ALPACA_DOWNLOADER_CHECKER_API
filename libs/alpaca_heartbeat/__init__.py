@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
-VERSION = 2
+VERSION = 3
 DEFAULT_HEARTBEAT_INTERVALS = (10, 60, 120, 180, 240, 300)
 PROGRESS_SCHEMA = "alpaca.lifecycle.progress"
 ERROR_SCHEMA = "alpaca.lifecycle.error"
@@ -442,22 +442,33 @@ class LifecycleReporter:
             causes.append({"error_type": type(cause).__name__, "message": self._error_message(cause)})
         if causes:
             record["causes"] = causes
+        source = None
         try:
             if error.__traceback__ is not None:
-                record["traceback"] = "".join(
-                    traceback.format_exception(type(error), error, error.__traceback__, limit=20, chain=False)
+                # Keep the throw site even when a deep stack exceeds the frame budget.
+                trace = traceback.TracebackException.from_exception(
+                    error, limit=-21, lookup_lines=False, compact=True
                 )
+                if len(trace.stack) > 20:
+                    del trace.stack[0]
+                    record["truncated"] = True
+                source = trace.stack[-1]
+                record["traceback"] = "".join(trace.format(chain=False))
         except Exception:
             pass
         if self._encode(record, self._error_limit) is not None:
             return record
         record["truncated"] = True
-        # Preserve the latest phase exactly; trim optional diagnostics before the
-        # primary error message. Each result remains a complete JSON object.
-        for name in ("traceback", "causes"):
-            record.pop(name, None)
+        if source is not None:
+            record["traceback"] = f'  File "{source.filename}", line {source.lineno}, in {source.name}\n'
             if self._encode(record, self._error_limit) is not None:
                 return record
+        record.pop("causes", None)
+        if self._encode(record, self._error_limit) is not None:
+            return record
+        # Keep the source location alongside a shortened message whenever both fit.
+        if self._encode({**record, "message": "", "error_type": ""}, self._error_limit) is None:
+            record.pop("traceback", None)
         for name in ("message", "error_type"):
             original = record[name]
             record[name] = ""

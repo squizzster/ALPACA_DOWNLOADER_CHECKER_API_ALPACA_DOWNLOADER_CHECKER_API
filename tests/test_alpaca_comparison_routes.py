@@ -1,7 +1,12 @@
 """Missing endpoints use accepted dated routes without repeating completed work."""
 
 import copy
+import io
+import json
+import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 from unittest.mock import patch
 
 from test_alpaca_end_of_day_api import NativeCase
@@ -9,10 +14,15 @@ from test_alpaca_lineage_build import IdentityClient, asset
 from test_alpaca_live_check import bar, entry, snapshot
 
 from libs.alpaca_lineage_build import storage as lineage_storage
-from libs.alpaca_lineage_build.comparison_routes import dated_routes, historical_route
+from libs.alpaca_lineage_build.comparison_routes import (
+    dated_route_selector,
+    dated_routes,
+    historical_route,
+    selected_route_source,
+)
 from libs.alpaca_lineage_build.pipeline import run_lineage
 from libs.alpaca_pricing_download import live_check
-from libs.alpaca_pricing_download.contract import FIELDS
+from libs.alpaca_pricing_download.contract import FIELDS, DownloadError
 
 
 def receipt():
@@ -108,6 +118,162 @@ def retired_receipt():
 
 
 class ComparisonRouteTests(unittest.TestCase):
+    def test_closed_scope_survives_only_a_mapping_preserving_pricing_descendant(self):
+        symbol = "REUSED"
+        old, new, lineage = ("a" * 64, "c" * 64, "d" * 64)
+        old_request = {
+            "symbol": symbol,
+            "feed": "sip",
+            "currency": "USD",
+            "timeframe": "1Day",
+            "asof": "2026-10-14",
+            "end_exclusive": "2026-10-14T00:00:00Z",
+        }
+        older = bar("2025-05-01")
+        baseline = snapshot(entry(symbol))
+        member = baseline["entries"][0]
+        member.update(first_all=[str(older[key]) for key in FIELDS], source_sha256=new)
+        scope = {
+            "symbol": symbol,
+            "owner": "former",
+            "asset_id": "retired-uuid",
+            "start": "2025-04-02",
+            "end_exclusive": "2025-05-02",
+            "asof": "2025-05-01",
+        }
+        indexed = {
+            "source_sha256": old,
+            "sha256": lineage,
+            "projection": {
+                "pricing_request": old_request,
+                "acquisition_evidence_sha256": "e" * 64,
+                "historical_price_routes": [scope],
+            },
+        }
+        index = {"symbols": {symbol: indexed}}
+        current = {
+            "symbol": symbol,
+            "latest_request": {**old_request, "asof": member["asof"], "end_exclusive": member["end_exclusive"]},
+            "acquisition_evidence_sha256": "e" * 64,
+            "history_changes": [{"source_sha256": old, "changed_from": scope["end_exclusive"]}],
+        }
+        load = selected_route_source(None, sources={symbol: current}, generations={symbol: new})
+        planned = dated_routes(index, [member], select_source=load)
+        self.assertEqual(planned, {symbol: ({**scope, "lineage_generation": lineage},)})
+        self.assertEqual(dated_route_selector(index)(symbol, new, current), planned[symbol])
+        calls = []
+
+        def page(params):
+            key = params["symbols"], params["start"][:10], params["asof"], params["adjustment"]
+            self.assertNotIn(key, calls, "a selected request was repeated")
+            calls.append(key)
+            observation = {
+                (symbol, "2025-05-01", scope["asof"], "all"): older,
+                (symbol, "2026-10-14", member["asof"], "all"): bar(),
+            }[key]
+            return {"bars": {symbol: [observation]}}
+
+        with patch.object(live_check, "compare_history", wraps=live_check.compare_history) as compare:
+            result = live_check.verify(baseline, page, dated_routes=planned)
+        self.assertEqual(result["matched"], [symbol])
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(compare.call_count, 1)
+        self.assertEqual(result["mapped_endpoints"][0]["lineage_generation"], lineage)
+
+        from libs.alpaca_cli import main
+
+        def select_pricing(store, symbols, *, selections):
+            self.assertEqual(symbols, [symbol])
+            selections[symbol] = current
+            return {symbol: new}
+
+        calls.clear()
+        output = io.StringIO()
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch(
+                "libs.alpaca_pricing_download.check_summary.read_snapshot",
+                return_value={**baseline, "token": ("epoch", 1)},
+            ),
+            patch("libs.alpaca_pricing_download.check_summary.assert_current"),
+            patch("libs.alpaca_lineage_build.registration.command_policy") as policy,
+            patch(
+                "libs.alpaca_pricing_download.append.select_source_generations", side_effect=select_pricing
+            ) as read,
+            patch("libs.alpaca_cli.clients") as clients,
+            redirect_stderr(io.StringIO()),
+            redirect_stdout(output),
+        ):
+            policy.return_value.index, policy.return_value.work = index, {}
+            clients.return_value = (unittest.mock.Mock(), unittest.mock.Mock())
+            clients.return_value[0]._get.side_effect = page
+            self.assertEqual(
+                main(["pricing", "check", "--store", str(Path(directory) / "store"), "--symbol", symbol]), 0
+            )
+            self.assertEqual(read.call_count, 1)
+        self.assertEqual(json.loads(output.getvalue())["matched"], [symbol])
+        self.assertEqual(len(calls), 2)
+
+        def forbidden(*args):
+            self.fail("unexpected source read")
+
+        self.assertEqual(
+            dated_routes(index, [{**member, "source_sha256": old}], select_source=forbidden), planned
+        )
+        self.assertEqual(
+            dated_routes(index, [{**member, "first_all": member["last_all"]}], select_source=forbidden), {}
+        )
+        for rejection, changed in (
+            (
+                "changed inside scope",
+                {"history_changes": [{"source_sha256": old, "changed_from": "2025-05-01"}]},
+            ),
+            ("unknown ancestor", {"history_changes": [{"source_sha256": "f" * 64, "changed_from": None}]}),
+            ("different acquisition mapping", {"acquisition_evidence_sha256": "f" * 64}),
+            ("unbound acquisition mapping", {"acquisition_evidence_sha256": None}),
+            ("changed provider symbol", {"latest_request": {**current["latest_request"], "symbol": "FOREIGN"}}),
+            ("new pinned mapping", {"latest_request": {**current["latest_request"], "asof": "2025-05-01"}}),
+        ):
+            with self.subTest(rejection=rejection):
+                self.assertEqual(dated_route_selector(index)(symbol, new, {**current, **changed}), ())
+        for invalid in ("invalidate_pricing", "refresh_metadata"):
+            with self.subTest(invalid=invalid):
+                work = {symbol: {invalid: True}}
+                invalidated = selected_route_source(None, work=work)
+                self.assertEqual(dated_routes(index, [member], select_source=invalidated), {})
+                self.assertEqual(dated_route_selector(index, work=work)(symbol, new, current), ())
+        with self.assertRaisesRegex(DownloadError, "pricing generation changed"):
+            dated_routes(index, [{**member, "source_sha256": "f" * 64}], select_source=load)
+
+        contested = {**scope, "owner": "competitor", "asset_id": "other-uuid"}
+        indexed["projection"]["historical_price_routes"].append(contested)
+        conflicting = dated_routes(index, [member], select_source=load)
+        rejected = live_check.verify(baseline, forbidden, dated_routes=conflicting)
+        self.assertEqual(
+            rejected["failures"],
+            [{"symbols": [symbol], "reason": f"{symbol}: ambiguous dated pricing comparison route"}],
+        )
+        contested["end_exclusive"] = "2025-05-03"
+        self.assertEqual(dated_routes(index, [member], select_source=load), {})
+
+    def test_stale_route_source_is_read_once_and_only_for_the_requested_symbol(self):
+        source = {"symbol": "FUTURE"}
+
+        def read_selected(store, symbols, *, selections):
+            self.assertEqual((store, symbols), ("store", ["FUTURE"]))
+            selections["FUTURE"] = source
+            return {"FUTURE": "selected-generation"}
+
+        with patch(
+            "libs.alpaca_pricing_download.append.select_source_generations", side_effect=read_selected
+        ) as read:
+            select = selected_route_source("store")
+            self.assertIs(select("FUTURE", "selected-generation"), source)
+            self.assertIs(select("FUTURE", "selected-generation"), source)
+            with self.assertRaisesRegex(DownloadError, "pricing generation changed"):
+                select("FUTURE", "stale-generation")
+        self.assertEqual(read.call_count, 1)
+
     def test_same_ticker_uses_dated_mapping_before_request_and_keeps_one_latest_change(self):
         newest = entry("REUSED")
         oldest = bar("2025-04-02")

@@ -819,5 +819,16 @@
     "modifications": [
       "Prefer a bounded own-label predecessor over a successor endpoint mapped backward across the same dates when supported by either a unique dated rename or independently sourced, identically termed same-CUSIP destination actions whose processing dates bracket the predecessor end. Preserve ambiguity for reverse routes, competing chains, changed terms, different owners, noncontinuing successors and independently named successor activity. Version the completed dated-label binding so affected groups re-evaluate once without repeating ownership or numerical decisions; retain compatible completed diagnostics and pre-cache operation-context resumes."
     ]
+  },
+  {
+    "modifications": [
+      "Carry accepted membership-transfer runs into their month or year rollover partition under the original donor binding and approved pricing extent. For a reselected source, reuse an unchanged assignment at the same positions and require explicit numerical choices for changed donor positions.",
+      "Keep previous assignment references intact when a peer changes a closed source's numerical choices so publication installs the changed assignments and their serving ownership.",
+      "Identify the failing source ticker in the terminal traceback and native debug trace when lineage prepares a source for publication.",
+      "Index held serving groups by catalogue generation at ingress and carry the surviving group map across publication while preserving the flat pipeline handoff.",
+      "Publish an exact unavailable auxiliary outcome once the group accepts the priced inputs, independently of a sibling's outstanding history check.",
+      "Retain a closed dated price route across a pricing generation change when the accepted ancestry covers the entire route and its mapping still applies.",
+      "Hand an already-covered pricing publication to its lagging lineage group and checkpoint a matched history check under the pending obligation so an interrupted update can finish within its original scope."
+    ]
   }
 ]

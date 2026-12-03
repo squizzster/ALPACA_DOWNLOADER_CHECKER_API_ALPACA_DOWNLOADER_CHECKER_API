@@ -19,6 +19,8 @@ class HistoryScope:
     acquisition_fingerprint: str | None
     correction_id: str | None
     producer: object = None
+    covered_publication: dict | None = None
+    covered_obligation_id: str | None = None
 
     def applies(self, target, acquisition_fingerprint=None, correction_id=None):
         return (
@@ -51,9 +53,9 @@ class OperationContext:
         self.summary = None
         self.serving = None
         self._pricing = None
-        # Live-check producer decisions, including differences awaiting repair.
-        # Bound to the accepted summary and generation for this operation only;
-        # a comparison is not an append approval or a durable completion.
+        # Live comparisons and append approvals have separate producer boundaries.
+        # Pending workflow can restore a checkpointed match into this operation
+        # after binding its selected summary, source and original request scope.
         self.history_comparisons = {}
         self.history_checks = {}
         self._history_scopes = {}
@@ -66,6 +68,21 @@ class OperationContext:
         cache = self.history_checks if kind == "check" else self.history_comparisons
         cache[symbol] = record
         self._history_scopes[kind, symbol] = record, scope
+
+    def check_route(self, symbol, check):
+        """Use only the lineage binding that belongs to this accepted pricing check."""
+        if len(check) > 3:
+            return check[3]
+        comparison = self.history_comparisons.get(symbol)
+        if (
+            comparison
+            and len(comparison) > 3
+            and comparison[:2] == check[:2]
+            and self.history_scope("comparison", symbol, comparison)
+            is self.history_scope("check", symbol, check)
+        ):
+            return comparison[3]
+        return None
 
     def history_scope(self, kind, symbol, record):
         selected = self._history_scopes.get((kind, symbol))

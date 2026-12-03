@@ -293,5 +293,10 @@
       "Publish supported observations on both sides of explicit physical absences using completed all-view coverage and source-choice handoffs. Preserve private numerical checkpoints, late-bar scheduling and independent ownership restrictions; support scoped idempotent adoption with atomic metadata/export bindings and reuse accepted numerical suffixes after justified ownership narrowing.",
       "Carry completed contributor-absence results into selected adoption under exact store, group, decision, input, identity, contributor and missing-date bindings, without repeating the absence calculation; carry the same operation-scoped answer into an accepted same-owner suffix narrowing with unchanged contributors and pricing generations, and reject changed applicability."
     ]
+  },
+  {
+    "modifications": [
+      "Check membership within the selected catalogue component and advance its held group bodies by generation. A component publication visits only the groups it replaces, regardless of the size of the lineage index or the operation's pricing and lineage caches."
+    ]
   }
 ]

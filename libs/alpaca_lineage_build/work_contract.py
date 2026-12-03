@@ -36,6 +36,10 @@ def obligation(item, previous=None):
     prior_id = previous.get("obligation_id")
     same = prior_id and all(item.get(k) == previous.get(k) for k in keys)
     result = {**item, "obligation_id": prior_id if same else uuid4().hex}
+    if same and previous.get("covered_history") and previous.get("status") != "complete":
+        result["covered_history"] = previous["covered_history"]
+    else:
+        result.pop("covered_history", None)
     if previous.get("retired_uuid_observation") and previous.get("status") != "complete":
         # Group expansion can renew the workflow ID while the old label and
         # its retained UUID observation still describe the very same request.
@@ -401,6 +405,21 @@ class WorkPolicy:
         self.index["symbols"].update(entries)
         self.graph.update(self._group_entries(entries))
 
+    def history_approval(self, symbol, selected_generation, indexed):
+        """Bind the accepted check to the pricing source selected by this owner."""
+        item = self.work[symbol]
+        saved = item.get("covered_history")
+        if symbol in self.history_approved and (
+            not saved or saved["publication"]["source_sha256"] != self.history_approved[symbol]
+        ):
+            return self.history_approved[symbol] == selected_generation
+        if saved is None:
+            return False
+        from .covered_history import applicable
+
+        saved = applicable(item, self.store, symbol, self.end, indexed)
+        return bool(saved and saved["publication"]["source_sha256"] == selected_generation)
+
     def satisfying_entry(self, symbol, entries, pending):
         """Consume published facts and this operation's producer approvals, without I/O."""
         item = self.work[symbol]
@@ -417,7 +436,7 @@ class WorkPolicy:
                 and (
                     not item.get("required_history_check")
                     or symbol in entries
-                    and self.history_approved.get(symbol) == entries[symbol]["source_sha256"]
+                    and self.history_approval(symbol, entries[symbol]["source_sha256"], entries[symbol])
                 )
             ):
                 return entries[owner]
@@ -426,9 +445,8 @@ class WorkPolicy:
         # selected pricing generation changes workflow state, not lineage data.
         # Selection already owns whether metadata needs refreshing; the index
         # owns coverage/group membership. Consume those handoffs in memory, not
-        # by reopening receipts or repeating upstream checks. An approval that
-        # produced no matching receipt projection remains operation-local after a
-        # crash; selection separately consumes any exact committed obligation.
+        # by reopening receipts or repeating upstream checks. A covered approval
+        # awaiting acknowledgement survives under the pending obligation.
         approved = bool(
             entry
             and (
@@ -439,7 +457,7 @@ class WorkPolicy:
             and not item.get("refresh_metadata")
             and (
                 not item.get("required_history_check")
-                or self.history_approved.get(symbol) == entry["source_sha256"]
+                or self.history_approval(symbol, entry["source_sha256"], entry)
             )
             and reusable_decision(entry)
             and set(item.get("required_group", ())) <= set(entry["group_members"])
@@ -517,12 +535,25 @@ class WorkPolicy:
                 _pending[symbol] = item
         return item
 
-    def _accept_requirements(self, items):
+    def _store_requirements(self, items):
         from . import universe_state
 
+        updated = universe_state.put_work_group(self.store, items)
+        for symbol, item in updated.items():
+            prior = self.work.get(symbol, {}).get("covered_history")
+            if (
+                prior
+                and not item.get("covered_history")
+                and self.history_approved.get(symbol) == prior["publication"]["source_sha256"]
+            ):
+                self.history_approved.pop(symbol, None)
+        self.work.update(updated)
+        return updated
+
+    def _accept_requirements(self, items):
         if not items:
             return
-        self.work.update(universe_state.put_work_group(self.store, items))
+        self._store_requirements(items)
         changed = set()
         for symbol, item in items.items():
             linked = set(item["required_group"]) | {symbol}
@@ -605,14 +636,23 @@ class WorkPolicy:
             required[symbol] = request
         return required
 
-    def require_maintenance(self, entries, target):
+    def require_maintenance(self, entries, target, *, covered_stale=()):
         pending = {}
         for entry in entries:
+            symbol = entry["symbol"]
             if target and entry["end_exclusive"][:10] < target:
                 self.require(
-                    entry["symbol"],
+                    symbol,
                     target,
                     reason="advance_summary_coverage",
+                    history_check=True,
+                    _pending=pending,
+                )
+            elif symbol in covered_stale and not self.work.get(symbol, {}).get("required_history_check"):
+                self.require(
+                    symbol,
+                    target,
+                    reason="covered_pricing_awaiting_lineage",
                     history_check=True,
                     _pending=pending,
                 )
@@ -818,7 +858,7 @@ class WorkPolicy:
 
     def reconcile_evidence(self, evidence, sources, previous, *, group=None, target=None, partial=False):
         """Bind newly acquired evidence before pricing delegation or lineage publication."""
-        from . import universe_state
+        from . import covered_history
 
         group = set(sources) if group is None else set(group)
         self.check(group)
@@ -829,7 +869,7 @@ class WorkPolicy:
             for lookup in facts["asset_lookups"]
             if lookup.get("lookup_kind") == "asset_id" and lookup.get("retained_symbol_lookup")
         }
-        lookups, changed, mapping = {}, set(), False
+        lookups, changed, new_lookups, known_sources, mapping = {}, set(), set(), set(), False
         for symbol in sorted(group):
             prior = self.work.get(symbol, {})
             old = symbol_lookups({symbol: previous[symbol]["evidence"]}) if previous.get(symbol) else {}
@@ -847,8 +887,13 @@ class WorkPolicy:
                     continue  # Newly expanded members supply their evidence on the next group pass.
                 raise WorkDeferred(f"{symbol}: accepted symbol evidence is absent from the selected group")
             lookups[symbol] = {label: observed[label] for label in sorted(labels)}
+            if symbol in old and symbol in lookups[symbol]:
+                known_sources.add(symbol)
             for label, current in lookups[symbol].items():
-                if label not in old or lookup_fact(old[label]) == lookup_fact(current):
+                if label not in old:
+                    new_lookups.add(symbol)
+                    continue
+                if lookup_fact(old[label]) == lookup_fact(current):
                     continue
                 changed.add(symbol)
                 before, after = old[label].get("asset") or {}, current.get("asset") or {}
@@ -907,8 +952,23 @@ class WorkPolicy:
                 },
                 prior,
             )
+            # New group or descriptive metadata requirements can renew the work
+            # ID while preserving this source's accepted pricing lookup. Carry
+            # that scope only. A group mapping change invalidates all affected
+            # prices, and a new route input cannot inherit a dated comparison.
+            if prior.get("covered_history") and symbol in known_sources and not mapping and source is not None:
+                covered_history.carry_renewed(
+                    prior,
+                    updates[symbol],
+                    self.store,
+                    symbol,
+                    self.end,
+                    self.index["symbols"].get(symbol),
+                    request=source["latest_request"],
+                    new_route_input=symbol in new_lookups,
+                )
         if updates:
-            self.work.update(universe_state.put_work_group(self.store, updates))
+            self._store_requirements(updates)
             for symbol, item in updates.items():
                 for member in item["required_group"]:
                     self.required_groups.setdefault(member, set()).update(item["required_group"])
@@ -965,9 +1025,8 @@ class WorkPolicy:
             # Input acceptance is not history approval. The latter is a separate
             # source-bound handoff; keep the receipt's producer token, do not hash
             # the already accepted source document again to manufacture one.
-            if (
-                item.get("required_history_check")
-                and self.history_approved.get(symbol) != receipt["source_sha256"]
+            if item.get("required_history_check") and not self.history_approval(
+                symbol, receipt["source_sha256"], self.index["symbols"].get(symbol)
             ):
                 continue
             receipt["update_obligation_id"] = item["obligation_id"]
@@ -985,10 +1044,13 @@ class WorkPolicy:
                 receipt["evidence_requirements"] = owned
             else:
                 receipt.pop("evidence_requirements", None)
-        # An unavailable auxiliary has no own pricing/lineage receipt. Its owning
-        # group publishes the accepted outcome before orchestration acknowledges it.
+        # The group must have accepted its priced inputs. A priced sibling can
+        # still owe a live history check after its group publishes the auxiliary's
+        # exact rejection; that check belongs to the sibling's own obligation.
         if any(
-            s in self.work and receipt.get("update_obligation_id") != self.work[s]["obligation_id"]
+            s in self.work
+            and s not in accepted
+            and receipt.get("update_obligation_id") != self.work[s]["obligation_id"]
             for s, receipt in receipts.items()
         ):
             return accepted
@@ -1013,8 +1075,6 @@ class WorkPolicy:
     def require_correction(self, prepared, *, require_check=True):
         """Persist the completed correction scope and usable handoff before acquisition."""
         from libs.alpaca_pricing_download.correction import merge_observations, observations
-
-        from . import universe_state
 
         changed = {}
         for request in prepared:
@@ -1133,7 +1193,7 @@ class WorkPolicy:
             if request.get("correction_scope") != "unchanged":
                 request["correction_scope"] = contract["scope"]
         if changed:
-            self.work.update(universe_state.put_work_group(self.store, changed))
+            self._store_requirements(changed)
         return prepared
 
     def accept_correction_completions(self, results):
@@ -1374,8 +1434,7 @@ class WorkPolicy:
             for symbol in requirements
         }
         if requirements:
-            accepted = universe_state.put_work_group(self.store, requirements)
-            self.work.update(accepted)
+            accepted = self._store_requirements(requirements)
             outcomes = {}
             with universe_state.outcome_batch(self.store) as batch:
                 for symbol, item in accepted.items():

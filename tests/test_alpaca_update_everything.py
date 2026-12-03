@@ -79,6 +79,258 @@ class UpdateEverythingTests(unittest.TestCase):
             self.store, end, pricing_client=self.client, identity_client=self.identity, **kwargs
         )
 
+    def test_covered_stale_source_survives_interruption_then_finishes_without_rechecking(self):
+        from test_alpaca_durable_maintenance import ProcessInterrupted
+
+        from libs.alpaca_lineage_build import covered_history, universe_state
+        from libs.alpaca_lineage_build.context import OperationContext
+        from libs.alpaca_lineage_build.work_contract import WorkPolicy, obligation
+
+        target = "2026-10-17"
+        root = self.store / "end_of_day/lineage"
+        old_generation = lineage_storage.read_index(root)["symbols"]["AAA"]["source_sha256"]
+        updated = download_pricing(self.store, "AAA", target, client=FakeClient(self.live["AAA"]))
+        new_generation = updated["source_sha256"]
+        self.assertNotEqual(old_generation, new_generation)
+        # The summary is already allowed to name the current pricing generation
+        # while the accepted lineage index still selects its predecessor.
+        summary = check_summary.read_snapshot(self.store)
+        selected = next(e for e in summary["entries"] if e["symbol"] == "AAA")
+        self.assertEqual((selected["source_sha256"], selected["asof"]), (new_generation, target))
+        universe_state.initialize(self.store)
+
+        def restart():
+            work = universe_state.read_state(self.store, symbols=["AAA"])["work"]
+            return WorkPolicy(self.store, lineage_storage.read_index(root), work, [], target)
+
+        def maintain(policy):
+            return self.run_update(
+                symbols={"AAA"}, recover_pending=False, work_policy=policy, context=OperationContext(self.store)
+            )
+
+        with (
+            patch.object(update, "run_lineage", side_effect=ProcessInterrupted("before selected lineage")),
+            self.assertRaises(ProcessInterrupted),
+        ):
+            maintain(restart())
+        self.assertTrue(self.calls)
+        self.assertTrue(all(p["adjustment"] == "all" for p in self.calls))
+        pending = restart()
+        saved = pending.work["AAA"]["covered_history"]
+        self.assertEqual(saved["obligation_id"], pending.work["AAA"]["obligation_id"])
+        self.assertEqual(saved["publication"]["source_sha256"], new_generation)
+        self.assertTrue(saved["live_all"])
+        self.assertFalse(pending.history_approval("AAA", old_generation, pending.index["symbols"]["AAA"]))
+        item = pending.work["AAA"]
+        indexed = pending.index["symbols"]["AAA"]
+        for checkpoint in (
+            {**saved, "entry": {**saved["entry"], "symbol": "BBB"}},
+            {**saved, "publication": {**saved["publication"], "source_sha256": None}},
+            {**saved, "publication": {**saved["publication"], "request": {}}},
+            {**saved, "target": "2026-11-01"},
+        ):
+            universe_state.accept_covered_history(self.store, {"AAA": (item["obligation_id"], checkpoint)})
+            with self.assertRaisesRegex(lineage_contract.LineageError, "covered history checkpoint"):
+                restart()
+        universe_state.accept_covered_history(self.store, {"AAA": (item["obligation_id"], saved)})
+        for held in (None, summary):
+            plan = {}
+            with (
+                patch.object(pipeline, "load_source", side_effect=AssertionError("reopened covered plan")),
+                patch.object(check_summary, "_entries", side_effect=AssertionError("revalidated endpoints")),
+                patch.object(pipeline, "read_update", wraps=pipeline.read_update) as notice,
+            ):
+                pipeline._select_pending_pricing(
+                    self.store, {"AAA"}, pending.index, {"AAA"}, plan, work_policy=pending, snapshot=held
+                )
+            self.assertEqual(plan["AAA"]["source_sha256"], new_generation)
+            self.assertEqual(plan["AAA"]["request"], saved["publication"]["request"])
+            self.assertEqual(
+                plan["AAA"]["pending_update"],
+                pipeline.read_update(self.store / "end_of_day/pricing/AAA", published=True),
+            )
+            notice.assert_called_once()
+        renewed = obligation({**item, "refresh_metadata": True}, item)
+        self.assertNotEqual(item["obligation_id"], renewed["obligation_id"])
+        self.assertNotIn("covered_history", renewed)
+        for changed, store, end, index in (
+            ({**item, "obligation_id": renewed["obligation_id"]}, self.store, target, indexed),
+            (item, self.store.parent / "another", target, indexed),
+            (item, self.store, "2026-10-20", indexed),
+            ({**item, "correction_id": "new"}, self.store, target, indexed),
+            ({**item, "invalidate_pricing": True}, self.store, target, indexed),
+            ({**item, "covered_history": {**saved, "route_generation": "old"}}, self.store, target, indexed),
+        ):
+            with self.subTest(store=store, end=end, change=changed):
+                self.assertIsNone(covered_history.applicable(changed, store, "AAA", end, index))
+        routed = {**item, "covered_history": {**saved, "route_generation": indexed["sha256"]}}
+        self.assertIsNotNone(covered_history.applicable(routed, self.store, "AAA", target, indexed))
+        self.assertIsNone(covered_history.applicable(item, self.store, "BBB", target, indexed))
+        deferred = restart()
+        deferred.blocked.add("AAA")
+        with (
+            patch.object(refresh, "verify", side_effect=AssertionError("deferred pricing check")),
+            patch.object(update, "run_lineage", side_effect=AssertionError("deferred group opened")),
+        ):
+            self.assertFalse(maintain(deferred)["complete"])
+            deferred.acknowledge()
+        self.assertEqual(deferred.pending_work, {"AAA"})
+        bind_evidence = WorkPolicy.reconcile_evidence
+
+        def stop_after_renewal(policy, *args, **kwargs):
+            evidence = bind_evidence(policy, *args, **kwargs)
+            if policy.work["AAA"]["obligation_id"] != saved["obligation_id"]:
+                raise ProcessInterrupted("after unchanged lookup requirements, before lineage publication")
+            return evidence
+
+        with (
+            patch.object(refresh, "verify", side_effect=AssertionError("lookup binding repeated pricing")),
+            patch.object(WorkPolicy, "reconcile_evidence", stop_after_renewal),
+            self.assertRaises(ProcessInterrupted),
+        ):
+            maintain(pending)
+        pending = restart()
+        renewed = pending.work["AAA"]
+        self.assertNotEqual(renewed["obligation_id"], saved["obligation_id"])
+        self.assertEqual(renewed["covered_history"], {**saved, "obligation_id": renewed["obligation_id"]})
+        with (
+            patch.object(refresh, "verify", side_effect=AssertionError("repeated covered comparison")),
+            patch.object(self.client, "_get", side_effect=AssertionError("repeated pricing observation")),
+            patch.object(update, "run_lineage", wraps=run_lineage) as reconcile,
+        ):
+            result = maintain(pending)
+            self.assertTrue(result["complete"], result)
+            self.assertEqual(reconcile.call_count, 1)
+            self.assertEqual(reconcile.call_args.args[1], ["AAA"])
+            self.assertEqual(reconcile.call_args.kwargs["pricing_handoff"]["AAA"], saved["publication"])
+            self.assertEqual(lineage_storage.read_index(root)["symbols"]["AAA"]["source_sha256"], new_generation)
+            # A separate process can now acknowledge what the group published.
+            resumed = restart()
+            resumed.acknowledge()
+        self.assertEqual(resumed.pending_work, set())
+        complete = universe_state.read_state(self.store, symbols=["AAA"])["work"]["AAA"]
+        self.assertEqual(complete["status"], "complete")
+        self.assertNotIn("covered_history", complete)
+
+    def test_covered_update_only_opens_the_stale_source_and_group(self):
+        from libs.alpaca_pricing_download import append
+
+        for symbol in ("AAA", "BBB"):
+            download_pricing(self.store, symbol, "2026-10-17", client=FakeClient(self.live[symbol]))
+        self.assertEqual(run_lineage(self.store, ["BBB"], identity_client=self.identity)["failed"], 0)
+        load = append.load_source
+
+        def selected(root, symbol):
+            self.assertEqual(symbol, "AAA", "covered current peer reopened")
+            return load(root, symbol)
+
+        with (
+            patch.object(append, "load_source", side_effect=selected),
+            patch.object(update, "run_lineage", wraps=run_lineage) as reconcile,
+        ):
+            result = self.run_update(symbols={"AAA", "BBB"}, recover_pending=False)
+        self.assertTrue(result["complete"], result)
+        self.assertEqual([row["mode"] for row in result["stages"]["append"]["results"]], ["unchanged"] * 2)
+        self.assertEqual(reconcile.call_args.args[1], ["AAA"])
+        self.assertEqual(set(reconcile.call_args.kwargs["pricing_handoff"]), {"AAA"})
+
+    def test_covered_checkpoint_does_not_approve_replacement_pricing(self):
+        from test_alpaca_durable_maintenance import ProcessInterrupted
+
+        from libs.alpaca_lineage_build import universe_state
+        from libs.alpaca_lineage_build.work_contract import WorkPolicy
+
+        target = "2026-10-17"
+        root = self.store / "end_of_day/lineage"
+        selected = download_pricing(self.store, "AAA", target, client=FakeClient(self.live["AAA"]))
+        universe_state.initialize(self.store)
+
+        def maintain():
+            state = universe_state.read_state(self.store, symbols=["AAA"])
+            policy = WorkPolicy(self.store, lineage_storage.read_index(root), state["work"], [], target)
+            return self.run_update(symbols={"AAA"}, recover_pending=False, work_policy=policy)
+
+        with (
+            patch.object(update, "run_lineage", side_effect=ProcessInterrupted("before lineage")),
+            self.assertRaises(ProcessInterrupted),
+        ):
+            maintain()
+        prior_summary = check_summary.read_snapshot(self.store)
+        self.live["AAA"][-1] = bar("2026-10-16", "55")
+        replacement = download_pricing(
+            self.store, "AAA", target, client=FakeClient(self.live["AAA"]), refresh_all=True
+        )
+        self.assertNotEqual(replacement["source_sha256"], selected["source_sha256"])
+        state = universe_state.read_state(self.store, symbols=["AAA"])
+        indexed = lineage_storage.read_index(root)
+        policy = WorkPolicy(self.store, indexed, state["work"], [], target)
+        plan = {}
+        with (
+            patch.object(pipeline, "load_source", wraps=pipeline.load_source) as current,
+            patch.object(check_summary, "_entries", side_effect=AssertionError("revalidated endpoints")),
+        ):
+            pipeline._select_pending_pricing(
+                self.store, {"AAA"}, indexed, {"AAA"}, plan, work_policy=policy, snapshot=prior_summary
+            )
+        current.assert_called_once()
+        self.assertEqual(plan["AAA"]["source_sha256"], replacement["source_sha256"])
+        self.calls.clear()
+        with patch.object(refresh, "verify", wraps=refresh.verify) as compare:
+            result = maintain()
+        self.assertTrue(result["complete"], result)
+        self.assertEqual(compare.call_count, 1)
+        self.assertTrue(self.calls)
+        self.assertTrue(all(p["symbols"] == "AAA" and p["adjustment"] == "all" for p in self.calls))
+        self.assertEqual(
+            lineage_storage.read_index(root)["symbols"]["AAA"]["source_sha256"], replacement["source_sha256"]
+        )
+
+    def test_changed_lookup_cannot_transfer_the_covered_comparison(self):
+        from test_alpaca_durable_maintenance import ProcessInterrupted
+
+        from libs.alpaca_lineage_build import universe_state
+        from libs.alpaca_lineage_build.work_contract import WorkPolicy
+
+        target = "2026-10-17"
+        root = self.store / "end_of_day/lineage"
+        index = lineage_storage.read_index(root)
+        selected = download_pricing(self.store, "AAA", target, client=FakeClient(self.live["AAA"]))
+        universe_state.initialize(self.store)
+        policy = WorkPolicy(self.store, index, {}, [], target)
+        with (
+            patch.object(update, "run_lineage", side_effect=ProcessInterrupted("before lineage")),
+            self.assertRaises(ProcessInterrupted),
+        ):
+            self.run_update(symbols={"AAA"}, recover_pending=False, work_policy=policy)
+        previous = lineage_storage.read_receipt(root, "AAA", index)
+        source = storage.load_source(self.store / "end_of_day/pricing/AAA", "AAA")
+        observed = copy.deepcopy(previous["evidence"])
+        lookup = next(row for row in observed["asset_lookups"] if row["lookup_kind"] == "symbol")
+        saved = policy.work["AAA"]["covered_history"]
+        lookup["asset"]["name"] = "A new company description"
+        policy.reconcile_evidence({"AAA": observed}, {"AAA": source}, {"AAA": previous}, target=target)
+        updated = policy.work["AAA"]
+        self.assertTrue(updated["refresh_metadata"])
+        self.assertFalse(updated["invalidate_pricing"])
+        self.assertNotEqual(updated["obligation_id"], saved["obligation_id"])
+        self.assertEqual(updated["covered_history"], {**saved, "obligation_id": updated["obligation_id"]})
+        self.assertTrue(policy.history_approval("AAA", selected["source_sha256"], index["symbols"]["AAA"]))
+
+        # A later unrelated failure leaves that exact, durable acceptance in place.
+        policy.fail({"BBB"}, OSError("independent peer interrupted"), stage="lineage")
+        self.assertTrue(policy.allowed({"AAA"}))
+        self.assertTrue(policy.history_approval("AAA", selected["source_sha256"], index["symbols"]["AAA"]))
+        observed = copy.deepcopy(observed)
+        lookup = next(row for row in observed["asset_lookups"] if row["lookup_kind"] == "symbol")
+        lookup["asset"]["id"] = asset("BBB")["id"]
+        policy.reconcile_evidence({"AAA": observed}, {"AAA": source}, {"AAA": previous}, target=target)
+        self.assertTrue(policy.work["AAA"]["invalidate_pricing"])
+        self.assertFalse(policy.history_approval("AAA", selected["source_sha256"], index["symbols"]["AAA"]))
+        self.assertNotIn("covered_history", policy.work["AAA"])
+        self.assertNotIn(
+            "covered_history", universe_state.read_state(self.store, symbols=["AAA"])["work"]["AAA"]
+        )
+
     def test_approved_daily_append_uses_published_group_to_keep_both_mapped_suffixes(self):
         from test_alpaca_durable_maintenance import rename
 

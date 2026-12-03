@@ -1,5 +1,7 @@
 """Live check and correction produce an explicit, generation-bound append approval."""
 
+from dataclasses import replace
+
 from libs.alpaca_pricing_download.acquire import MeasuredRequests
 from libs.alpaca_pricing_download.append import select_append_sources
 from libs.alpaca_pricing_download.check_summary import assert_current, describe
@@ -18,8 +20,8 @@ from libs.alpaca_pricing_download.refresh import (
 from libs.alpaca_pricing_download.storage import regular_path
 from libs.common.debug_trace import event, span, traced
 
-from . import storage
-from .comparison_routes import assert_current_dated_routes, dated_price_scopes
+from . import covered_history, storage
+from .comparison_routes import assert_current_dated_routes, dated_route_selector
 from .completed_corrections import covers_selected_advance
 from .context import HistoryScope, accept_context, recover_and_accept_correlation_policy
 from .pipeline import run_lineage
@@ -43,6 +45,7 @@ def refresh_required_history(store, *, pricing_client, work_policy, end_date, co
         pricing_client = MeasuredRequests(pricing_client, metrics)
     summarized = {entry["symbol"] for entry in context.select_summary()["entries"]}
     prepared, recovered, checked = [], [], {}
+    select_dated = dated_route_selector(work_policy.index, work=work_policy.work)
     for symbol, item in list(work_policy.work.items()):
         if symbol in summarized or not item.get("required_history_check") or not work_policy.allowed({symbol}):
             continue
@@ -50,7 +53,7 @@ def refresh_required_history(store, *, pricing_client, work_policy, end_date, co
             indexed = work_policy.index["symbols"].get(symbol, {})
             if (
                 indexed.get("source_sha256")
-                and indexed["source_sha256"] == work_policy.history_approved.get(symbol)
+                and work_policy.history_approval(symbol, indexed["source_sha256"], indexed)
                 and correction_satisfied(
                     item, indexed["source_sha256"], indexed.get("projection", {}).get("history_correction_id")
                 )
@@ -66,7 +69,7 @@ def refresh_required_history(store, *, pricing_client, work_policy, end_date, co
                 pending=item,
                 indexed_generation=indexed.get("source_sha256"),
                 lineage_generation=indexed.get("sha256"),
-                dated_scopes=dated_price_scopes(indexed),
+                dated_route=select_dated,
             )
         except (RuntimeError, OSError, ValueError) as error:
             work_policy.fail({symbol}, error, stage="history_check")
@@ -134,6 +137,7 @@ def refresh_existing(
     verified, generations, checks, completed_replacements = {}, {}, [], {}
     accepted_insertions = {}
     verified_scopes, compared_scopes, replacement_scopes = {}, {}, {}
+    covered_publications = {}
     pricing = {"results": [], "failed": 0, "requests": {}}
     lineage = {"results": [], "failed": 0}
     beyond, restricted = set(), set()
@@ -176,6 +180,8 @@ def refresh_existing(
 
     def scope_applies(scope, symbol):
         requirement = work_policy.work.get(symbol, {}) if work_policy else {}
+        if scope.covered_obligation_id and requirement.get("obligation_id") != scope.covered_obligation_id:
+            return False
         fingerprint = acquisition_fingerprint(requirement) if requirement.get("invalidate_pricing") else None
         if requirement.get("invalidate_pricing") and fingerprint is None:
             return False
@@ -202,6 +208,27 @@ def refresh_existing(
             if not in_scope(entry) or verified.get(symbol) == entry:
                 continue
             requirement = work_policy.work.get(symbol, {}) if work_policy else {}
+            if requirement.get("covered_history"):
+                saved = covered_history.applicable(
+                    requirement, store, symbol, end_date, index["symbols"].get(symbol)
+                )
+                if saved and saved["entry"] == entry:
+                    held = context.history_checks.get(symbol)
+                    if (
+                        held is None
+                        or held[:3] != (entry, entry["source_sha256"], saved["correction_id"])
+                        or (
+                            context.history_scope("check", symbol, held).covered_obligation_id
+                            != saved["obligation_id"]
+                        )
+                    ):
+                        covered_history.restore(context, saved, entry)
+                        held = context.history_checks[symbol]
+                    verified[symbol] = dict(entry)
+                    verified_scopes[symbol] = context.history_scope("check", symbol, held)
+                    generations[symbol] = entry["source_sha256"]
+                    covered_publications[symbol] = saved["publication"]
+                    continue
             for origin, publications in (
                 ("full_history", pricing_context.full_publications),
                 ("approved_append", pricing_context.approved_appends),
@@ -237,19 +264,24 @@ def refresh_existing(
             symbol = entry["symbol"]
             if not in_scope(entry):
                 continue
+            indexed = selected_index["symbols"].get(symbol, {})
             prior = context.history_checks.get(symbol)
             generation = accepted_generations.get(symbol)
             correction = work_policy.work.get(symbol, {}).get("correction_id") if work_policy else None
             comparison = context.history_comparisons.get(symbol)
-            if prior is not None and prior == (entry, generation, correction):
+            if prior is not None and prior[:3] == (entry, generation, correction):
                 scope = context.history_scope("check", symbol, prior)
-                if scope_applies(scope, symbol) and (
-                    scope.producer is None
-                    or selected_index["symbols"].get(symbol, {}).get("source_sha256") == generation
+                route = context.check_route(symbol, prior)
+                if (
+                    scope_applies(scope, symbol)
+                    and (route is None or route == indexed.get("sha256"))
+                    and (scope.producer is None or indexed.get("source_sha256") == generation)
                 ):
                     verified[symbol] = dict(entry)
                     verified_scopes[symbol] = scope
                     generations[symbol] = generation
+                    if scope.covered_publication is not None:
+                        covered_publications[symbol] = scope.covered_publication
             if comparison is not None and comparison[:2] == (entry, generation):
                 scope = context.history_scope("comparison", symbol, comparison)
                 route_generation = comparison[3] if len(comparison) > 3 else None
@@ -416,10 +448,18 @@ def refresh_existing(
         # lineage index. Only an index change invalidates that generation here;
         # append still checks the selected source under its reacquired lock.
         for symbol, entry in list(verified.items()):
+            scope = verified_scopes[symbol]
+            check = context.history_checks.get(symbol)
+            route = (
+                context.check_route(symbol, check)
+                if check is not None and context.history_scope("check", symbol, check) is scope
+                else None
+            )
             if (
                 not in_scope(entry)
-                or not scope_applies(verified_scopes[symbol], symbol)
+                or not scope_applies(scope, symbol)
                 or current.get(symbol) != entry
+                or (route is not None and route != index["symbols"].get(symbol, {}).get("sha256"))
                 or (
                     verified_scopes[symbol].producer is not None
                     and index["symbols"].get(symbol, {}).get("source_sha256") != generations.get(symbol)
@@ -530,8 +570,18 @@ def refresh_existing(
                 candidates.append(entry)
         if not candidates:
             break
+        covered_candidates = {
+            entry["symbol"]: entry["source_sha256"]
+            for entry in candidates
+            if end_date == entry["end_exclusive"][:10] and entry.get("source_sha256")
+        }
+        covered_stale = {
+            symbol
+            for symbol, generation in covered_candidates.items()
+            if selected_index["symbols"].get(symbol, {}).get("source_sha256") != generation
+        }
         if work_policy is not None:
-            work_policy.require_maintenance(candidates, end_date)
+            work_policy.require_maintenance(candidates, end_date, covered_stale=covered_stale)
         if register_discoveries is not None:
             register_discoveries(entry["symbol"] for entry in candidates)
         pending = work_policy.work if work_policy else {}
@@ -545,10 +595,15 @@ def refresh_existing(
                 and not item.get("correction_completion")
             )
         }
+        covered_selected = covered_stale | (required & covered_candidates.keys())
         source_selections, recovered = {}, {}
 
         def accept_selected(root, source, generation):
             symbol = source["symbol"]
+            if symbol in covered_selected:
+                if generation != covered_candidates[symbol]:
+                    raise DownloadError(f"{symbol}: covered pricing generation changed before history check")
+                covered_publications[symbol] = covered_history.publication(source, generation)
             item = pending.get(symbol, {})
             correction_id = item.get("correction_id")
             if correction_id and symbol in required:
@@ -570,11 +625,11 @@ def refresh_existing(
                 store,
                 candidates,
                 end_date,
-                required_symbols=required,
+                required_symbols=required | covered_stale,
                 selections=source_selections,
                 on_selected=accept_selected,
             )
-            if on_ready or required
+            if on_ready or required or covered_stale
             else {}
         )
         durable_selections, durable_full = {}, {}
@@ -707,7 +762,7 @@ def refresh_existing(
         # DO NOT reopen ticker histories to re-prove the stored baseline here.
         selected_scopes = {entry["symbol"]: requested_scope(entry["symbol"]) for entry in candidates}
         with span("live_history_check", symbols=len(selected_snapshot["entries"])) as check_trace:
-            from .comparison_routes import dated_routes, route_selector
+            from .comparison_routes import dated_routes, route_selector, selected_route_source
 
             select_route = route_selector(context.accept_store().root, selected_index)
 
@@ -718,7 +773,13 @@ def refresh_existing(
                 selected_snapshot,
                 pricing_client._get,
                 missing_route=missing_route,
-                dated_routes=dated_routes(selected_index, selected_snapshot["entries"]),
+                dated_routes=dated_routes(
+                    selected_index,
+                    selected_snapshot["entries"],
+                    select_source=selected_route_source(
+                        store, sources=source_selections, generations=selected_sources, work=pending
+                    ),
+                ),
             )
             check_trace.update(complete=handoff["complete"], **handoff["stats"], requests=handoff["requests"])
         routed_generations = {}
@@ -784,6 +845,7 @@ def refresh_existing(
                 fields=tuple(difference["fields"]),
                 field_values=difference["fields"],
             )
+        covered_approvals = {}
         for entry in candidates:
             symbol = entry["symbol"]
             generation = selected_sources.get(symbol, accepted_generations.get(symbol))
@@ -806,6 +868,13 @@ def refresh_existing(
                 if symbol in resolved:
                     decision = HistoryComparison("unchanged", (), decision.live_all)
                 scope = selected_scopes[symbol]
+                if symbol in matched and symbol in covered_selected:
+                    scope = replace(
+                        scope,
+                        covered_publication=covered_publications[symbol],
+                        covered_obligation_id=pending.get(symbol, {}).get("obligation_id"),
+                    )
+                    selected_scopes[symbol] = scope
                 comparison = (dict(entry), generation, decision)
                 if symbol in routed_generations:
                     comparison += (routed_generations[symbol],)
@@ -829,6 +898,22 @@ def refresh_existing(
                 context.cache_history(
                     "check", symbol, (dict(entry), generation, correction), verified_scopes[symbol]
                 )
+                if symbol in covered_selected and work_policy is not None and symbol in completed:
+                    saved = covered_history.checkpoint(
+                        store,
+                        entry,
+                        covered_publications[symbol],
+                        verified_scopes[symbol],
+                        decision,
+                        routed_generations.get(symbol),
+                    )
+                    covered_approvals[symbol] = work_policy.work[symbol]["obligation_id"], saved
+        if covered_approvals:
+            from . import universe_state
+
+            universe_state.accept_covered_history(store, covered_approvals)
+            for symbol, (_, saved) in covered_approvals.items():
+                work_policy.work[symbol]["covered_history"] = saved
         checks.append(handoff)
         if progress:
             progress(
@@ -986,6 +1071,15 @@ def refresh_existing(
     if "error" not in summary:
         with storage.publication_lock(context.accept_store().root):
             index = context.select_index(context.accept_store().root)
+        accept_publication_snapshot(ready, index)
+        covered_pending = {
+            symbol: publication
+            for symbol, publication in covered_publications.items()
+            if symbol in verified
+            and in_scope(verified[symbol])
+            and generations.get(symbol) == publication["source_sha256"]
+            and index["symbols"].get(symbol, {}).get("source_sha256") != publication["source_sha256"]
+        }
         # A legacy tail publication changes the pricing selector, not its rows.
         # Finish that selected lineage handoff even if an independent correction
         # failed. Carry the publication; never reacquire or reconstruct its tail.
@@ -999,6 +1093,12 @@ def refresh_existing(
             != upgraded[entry["symbol"]]["source_sha256"]
             and in_scope(entry)
         }
+        if on_ready is None and covered_pending:
+            if work_policy is not None:
+                work_policy.history_approved.update(
+                    (symbol, item["source_sha256"]) for symbol, item in covered_pending.items()
+                )
+            pending_upgrades.update(covered_pending)
         if pending_upgrades:
             replacements = reconcile_publications(pending_upgrades)
             generations.update(replacements)
@@ -1007,7 +1107,7 @@ def refresh_existing(
             summary = describe(ready)
             with storage.publication_lock(context.accept_store().root):
                 index = context.select_index(context.accept_store().root)
-        accept_publication_snapshot(ready, index)
+            accept_publication_snapshot(ready, index)
         for entry in ready["entries"]:
             symbol = entry["symbol"]
             generation = index["symbols"].get(symbol, {}).get("source_sha256")
@@ -1016,9 +1116,15 @@ def refresh_existing(
                 # index generation and checked summary are sufficient here.
                 if generations.get(symbol, accepted_generations.get(symbol)) == generation:
                     correction = work_policy.work.get(symbol, {}).get("correction_id") if work_policy else None
-                    context.cache_history(
-                        "check", symbol, (dict(entry), generation, correction), verified_scopes[symbol]
-                    )
+                    check = (dict(entry), generation, correction)
+                    prior = context.history_checks.get(symbol)
+                    if (
+                        prior is not None
+                        and prior[:3] == check
+                        and context.history_scope("check", symbol, prior) is verified_scopes[symbol]
+                    ):
+                        continue
+                    context.cache_history("check", symbol, check, verified_scopes[symbol])
     failed = pricing["failed"] + lineage["failed"] + int("error" in summary)
     approved_entries = (
         [e for e in ready["entries"] if in_scope(e) and verified.get(e["symbol"]) == e]
@@ -1031,6 +1137,12 @@ def refresh_existing(
                 **ready,
                 "entries": approved_entries,
                 "approved_generations": generations,
+                "covered_publications": {
+                    symbol: item
+                    for symbol, item in covered_pending.items()
+                    if symbol in verified
+                    and index["symbols"].get(symbol, {}).get("source_sha256") != item["source_sha256"]
+                },
                 "pricing_group_keys": pricing_group_keys(
                     index,
                     (

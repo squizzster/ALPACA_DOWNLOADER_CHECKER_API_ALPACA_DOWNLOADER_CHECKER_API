@@ -5,7 +5,10 @@ from contextvars import ContextVar
 from copy import deepcopy
 from pathlib import Path
 
+from libs.common.debug_trace import traced
+
 _selected = ContextVar("lineage_recovery_handoffs", default=None)
+_SERVING_GROUPS = ("serving_groups_by_generation", None)
 
 
 @contextmanager
@@ -17,10 +20,36 @@ def operation(store):
         _selected.reset(token)
 
 
+def _retain(values, binding, value):
+    if binding[0] == "serving_group":
+        generation, locator = binding[1]
+        values.setdefault(_SERVING_GROUPS, {}).setdefault(generation, {})[locator] = value
+    else:
+        values[binding] = value
+
+
+def export_values(values):
+    """Keep the flat stage wire format and the identity of every held body."""
+    by_generation = values.get(_SERVING_GROUPS)
+    if by_generation is None:
+        return values
+    flat = {key: value for key, value in values.items() if key != _SERVING_GROUPS}
+    for generation, groups in by_generation.items():
+        for locator, value in groups.items():
+            flat["serving_group", (generation, locator)] = value
+    return flat
+
+
+def restore_values(values, flat):
+    """Index incoming serving bodies once when installing the held stage inputs."""
+    for binding, value in flat.items():
+        _retain(values, binding, value)
+
+
 def remember(store, kind, key, value):
     selected = _selected.get()
     if selected is not None and selected[0] == Path(store).absolute():
-        selected[1][kind, key] = deepcopy(value)
+        _retain(selected[1], (kind, key), deepcopy(value))
     return value
 
 
@@ -28,7 +57,12 @@ def recall(store, kind, key):
     selected = _selected.get()
     if selected is None or selected[0] != Path(store).absolute():
         return None
-    value = selected[1].get((kind, key))
+    values = selected[1]
+    if kind == "serving_group":
+        generation, locator = key
+        value = values.get(_SERVING_GROUPS, {}).get(generation, {}).get(locator)
+    else:
+        value = values.get((kind, key))
     return deepcopy(value) if value is not None else None
 
 
@@ -136,14 +170,25 @@ def lineage_published(store, journal, receipts=None):
                 remember(store, "assignment", (name, kind, binding["sha256"]), body)
 
 
+@traced("serving_handoff_advance")
 def serving_published(store, before, after, replaced):
     """A committed selector advances unchanged selected bodies, retiring changed ones."""
     selected = _selected.get()
     if selected is None or selected[0] != Path(store).absolute():
         return
     values = selected[1]
-    for (kind, key), value in tuple(values.items()):
-        if kind == "serving_group" and key[0] == before:
-            values.pop((kind, key))
-            if key[1] not in replaced:
-                values[kind, (after, key[1])] = value
+    by_generation = values.get(_SERVING_GROUPS)
+    if by_generation is None:
+        return
+    groups = by_generation.pop(before, None)
+    if groups is None:
+        return
+    for locator in replaced:
+        groups.pop(locator, None)
+    if groups:
+        if after in by_generation:
+            by_generation[after].update(groups)
+        else:
+            by_generation[after] = groups
+    if not by_generation:
+        del values[_SERVING_GROUPS]

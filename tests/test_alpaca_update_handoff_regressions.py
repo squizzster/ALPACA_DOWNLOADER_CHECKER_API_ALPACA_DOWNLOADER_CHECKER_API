@@ -1156,6 +1156,40 @@ class UpdateHandoffRegressions(unittest.TestCase):
                 self.assertTrue(result["complete"], result)
                 self.assertEqual(selected, [int(routed)])
 
+    def test_routed_successor_checks_its_own_lineage_generation(self):
+        with fixture() as case:
+            context = accept_context(case.store)
+            arguments = dict(
+                pricing_client=case.pricing,
+                identity_client=IdentityClient({"AAA": asset("AAA")}),
+                end_date="2026-10-17",
+                symbols={"AAA"},
+                context=context,
+            )
+            self.assertTrue(refresh_existing(case.store, **arguments)["complete"])
+            index = context.select_index(context.accept_store().root)
+            indexed = index["symbols"]["AAA"]
+            accepted = context.history_checks["AAA"]
+            scope = context.history_scope("check", "AAA", accepted)
+            context.cache_history("check", "AAA", (*accepted, indexed["sha256"]), scope)
+            comparison = context.history_comparisons["AAA"]
+            context.cache_history(
+                "comparison",
+                "AAA",
+                (comparison[0], "predecessor-pricing", comparison[2], "predecessor-lineage"),
+                scope,
+            )
+            with patch.object(case.pricing, "_get", side_effect=AssertionError("accepted successor rechecked")):
+                unchanged = refresh_existing(case.store, **arguments)
+            self.assertTrue(unchanged["complete"], unchanged)
+            self.assertEqual(unchanged["check"]["stats"].get("checked", 0), 0)
+
+            changed = {**index, "symbols": {**index["symbols"], "AAA": {**indexed, "sha256": "new-lineage"}}}
+            with patch.object(context, "select_index", return_value=changed):
+                refreshed = refresh_existing(case.store, **arguments)
+            self.assertTrue(refreshed["complete"], refreshed)
+            self.assertEqual(refreshed["check"]["stats"]["checked"], 1)
+
     def test_multiple_missing_routes_consume_one_selected_receipt(self):
         with fixture() as case:
             store = seed_group(case)

@@ -360,6 +360,35 @@ class LifecycleTests(unittest.TestCase):
             limit = 2048 if record["schema"] == "alpaca.lifecycle.error" else 1024
             self.assertLessEqual(len(line.encode("utf-8")), limit)
 
+    def test_nested_error_preserves_innermost_frame_and_byte_limit(self) -> None:
+        def failing_producer(message):
+            raise KeyError(message)
+
+        def dispatch_through(depth, message):
+            if depth:
+                return dispatch_through(depth - 1, message)
+            return failing_producer(message)
+
+        for message, limit in (("observation_choices", 16384), ("🐴" * 4096, 1024)):
+            with self.subTest(limit=limit):
+                self.stream = RecordingStream()
+                reporter = self.reporter(error_limit=limit)
+                try:
+                    dispatch_through(30, message)
+                except KeyError as error:
+                    reporter.finish("error", 1, error=error)
+                record, final = self.stream.records()[1:]
+                self.assertEqual(record["error_type"], "KeyError")
+                self.assertIn(
+                    f"line {failing_producer.__code__.co_firstlineno + 1}, in failing_producer",
+                    record["traceback"],
+                )
+                if limit == 16384:
+                    self.assertIn("raise KeyError(message)", record["traceback"])
+                self.assertTrue(record["truncated"])
+                self.assertLessEqual(len(self.stream.getvalue().splitlines(keepends=True)[1].encode()), limit)
+                self.assertEqual((final["status"], final["exit_code"]), ("error", 1))
+
     def test_real_timer_reports_while_application_work_is_idle(self) -> None:
         # Keep the real timer/thread; accelerate only elapsed time, not its cadence.
         import time

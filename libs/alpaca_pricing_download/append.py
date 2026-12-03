@@ -141,11 +141,16 @@ def _cohorts(needs):
 def select_append_sources(store, entries, end_date, *, required_symbols=(), selections=None, on_selected=None):
     """Select generations for the append subset before its history check begins."""
     needs, _ = append_needs(entries, request_end(end_date))
-    result = {}
     # The summary supplies membership. Open sources only for actual appends or
     # explicit history obligations; DO NOT authenticate every covered ticker.
     selected = {need["symbols"][0] for need in needs} | set(required_symbols)
-    for symbol in sorted(selected):
+    return select_source_generations(store, selected, selections=selections, on_selected=on_selected)
+
+
+def select_source_generations(store, symbols, *, selections, on_selected=None):
+    """Select only the named pricing receipts and retain their generation binding."""
+    result = {}
+    for symbol in sorted(symbols):
         root = regular_path(Path(store), f"end_of_day/pricing/{symbol}", published=True)
         with ticker_lock(root, exclusive=False):
             source = load_source(root, symbol)

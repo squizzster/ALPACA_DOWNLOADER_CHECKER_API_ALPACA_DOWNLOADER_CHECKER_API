@@ -348,7 +348,8 @@ class DebugTraceTests(unittest.TestCase):
                     ),
                     0,
                 )
-                stages = {r["stage"] for r in self.records() if r["event"] == "enter"}
+                records = self.records()
+                stages = {r["stage"] for r in records if r["event"] == "enter"}
                 self.assertTrue(
                     {
                         "command",
@@ -377,6 +378,25 @@ class DebugTraceTests(unittest.TestCase):
                     <= stages,
                     stages,
                 )
+                for publication in (
+                    r for r in records if r["stage"] == "serving_publish" and r["event"] == "enter"
+                ):
+                    timings = [
+                        r
+                        for r in records
+                        if r.get("parent") == publication["span"]
+                        and r["stage"] in {"serving_catalogue_transaction", "serving_handoff_advance"}
+                    ]
+                    self.assertEqual(
+                        [(r["stage"], r["event"]) for r in timings],
+                        [
+                            ("serving_catalogue_transaction", "enter"),
+                            ("serving_catalogue_transaction", "exit"),
+                            ("serving_handoff_advance", "enter"),
+                            ("serving_handoff_advance", "exit"),
+                        ],
+                    )
+                    self.assertTrue(all(r["duration_seconds"] >= 0 for r in timings if r["event"] == "exit"))
                 self.path = self.path.with_name("append.jsonl")
                 case.live["AAA"].append(bar("2026-10-19"))
                 case.live["NEW"].append(bar("2026-10-19"))

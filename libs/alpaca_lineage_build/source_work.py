@@ -829,6 +829,11 @@ def _execute_source_work(store, root, controls, evidence, auxiliary, plan, polic
                     },
                 )
                 if changed != document:
+                    if receipt["boundaries"] is view.previous["boundaries"]:
+                        # A numerical change on a closed peer can leave its own membership unchanged.
+                        # Publication still needs the previous assignment selectors to install the new ones.
+                        receipt["boundaries"] = dict(receipt["boundaries"])
+                        receipt["assignment_handoffs"] = dict(receipt.get("assignment_handoffs", {}))
                     generation = document_digest(changed)
                     documents[name][kind] = changed
                     receipt["boundaries"][kind] = {**receipt["boundaries"][kind], "sha256": generation}

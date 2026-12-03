@@ -2,6 +2,7 @@
 
 import io
 import json
+from contextlib import redirect_stderr
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -24,6 +25,81 @@ from libs.common.debug_trace import DebugTrace, trace_http
 
 
 class ExceptionReportingTests(TestCase):
+    def test_publication_failure_identifies_peer_in_cli_error_and_debug_trace(self):
+        from test_alpaca_durable_maintenance import fixture, rename
+        from test_alpaca_lineage_build import IdentityClient, asset
+        from test_alpaca_pricing_download import FakeClient
+
+        from libs import alpaca_cli
+        from libs.alpaca_lineage_build import transform
+        from libs.alpaca_pricing_download.download import download_pricing
+
+        for debug in (False, True):
+            with self.subTest(debug=debug), fixture() as case:
+                store = case.directory / "source-group"
+                for symbol in ("AAA", "BBB"):
+                    download_pricing(store, symbol, "2026-10-17", client=FakeClient(case.old))
+                universe_state.initialize(store)
+                identity = IdentityClient(
+                    {"AAA": asset("AAA"), "BBB": asset("BBB"), "111111111": asset("BBB")}, [rename()]
+                )
+                args = [
+                    "lineage",
+                    "update",
+                    "--symbol",
+                    "AAA",
+                    "--store",
+                    str(store),
+                    "--through",
+                    "2026-10-16",
+                    "--no-pricing-acquisition",
+                ]
+                path = case.directory / "debug.jsonl"
+                if debug:
+                    args.extend(["--debug", str(path)])
+                indexed = []
+                index_rows = transform._row_indexes
+                original = KeyError("observation_choices")
+
+                def fail_on_peer(view):
+                    indexed.append(view.symbol)
+                    if view.symbol == "BBB":
+                        raise original
+                    return index_rows(view)
+
+                errors = io.StringIO()
+                with (
+                    redirect_stderr(errors),
+                    patch.object(alpaca_cli, "clients", return_value=(None, identity)),
+                    patch.object(alpaca_cli, "DEFAULT_REGISTRY", case.registry),
+                    patch.object(transform, "_row_indexes", fail_on_peer),
+                    self.assertRaises(KeyError) as raised,
+                ):
+                    alpaca_cli.main(args)
+                self.assertIs(raised.exception, original)
+                self.assertEqual(indexed, ["AAA", "BBB"])
+                terminal = next(
+                    record
+                    for record in map(json.loads, errors.getvalue().splitlines())
+                    if record["schema"] == "alpaca.lifecycle.error"
+                )
+                self.assertEqual(terminal["message"], "'observation_choices'")
+                self.assertIn("in fail_on_peer", terminal["traceback"])
+                self.assertIn("raise original", terminal["traceback"])
+                self.assertIn("Lineage publication failed for source BBB.", terminal["traceback"])
+                self.assertEqual(path.exists(), debug)
+                if debug:
+                    trace = list(map(json.loads, path.read_text().splitlines()))
+                    failures = [event for event in trace if event["stage"] == "lineage_publication_failure"]
+                    self.assertEqual([event["details"] for event in failures], [{"symbol": "BBB"}])
+                    publication = next(
+                        event
+                        for event in trace
+                        if event.get("span") == failures[0]["parent"] and event["event"] == "exit"
+                    )
+                    self.assertEqual(publication["stage"], "lineage_prepare_publication")
+                    self.assertEqual(publication["details"]["error_type"], "KeyError")
+
     def test_mapping_journal_recovery_is_blocked_without_provider_calls_or_cooldown(self):
         with TemporaryDirectory() as directory:
             store = Path(directory)

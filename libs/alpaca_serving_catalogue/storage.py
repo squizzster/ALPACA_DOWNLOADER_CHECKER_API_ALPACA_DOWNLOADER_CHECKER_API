@@ -7,7 +7,7 @@ from contextlib import closing
 from datetime import date, datetime, timezone
 from uuid import uuid4
 
-from libs.common.debug_trace import traced
+from libs.common.debug_trace import span, traced
 from libs.common.sqlite_connections import connect_sqlite
 
 from .contract import SCHEMA_VERSION, CatalogueError, policy, validate_version
@@ -473,7 +473,11 @@ def commit(store, previous, groups, *, held_lineage=None):
 
     for group in groups:
         validate_group(group)
-    with closing(connect_sqlite(path(store), timeout=WRITE_TIMEOUT_SECONDS)) as connection, connection:
+    with (
+        span("serving_catalogue_transaction"),
+        closing(connect_sqlite(path(store), timeout=WRITE_TIMEOUT_SECONDS)) as connection,
+        connection,
+    ):
         state = _state(connection, incomplete=True)
         metadata_projection.initialize(connection)
         for key in sorted(previous):

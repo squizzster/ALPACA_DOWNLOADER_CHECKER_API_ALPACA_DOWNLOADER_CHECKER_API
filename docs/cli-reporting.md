@@ -64,6 +64,10 @@ digests or provider calls.
 
 - Every record carries `alpaca.update.debug` v1, run ID, sequence, monotonic elapsed seconds, thread, event and
   stage. Start records UTC time, end records status/exit code.
+- If lineage fails while preparing a source for publication, the `lineage_publication_failure` event gives
+  the exact ticker within that group. The ordinary terminal traceback also names the source when it fits.
+- Within a serving publication, `serving_catalogue_transaction` times the selected SQLite transaction through
+  commit or rollback and close. `serving_handoff_advance` times the subsequent in-memory generation change.
 - Paired `enter`/`exit` records carry span and parent IDs. Exits include duration and bounded result counters.
   Durations include children. Lock-acquired events separate wait from hold time.
 - `progress` retains existing observations. `decision` gives prefix eligibility/fallback reasons. Lists carry
@@ -176,7 +180,7 @@ terminal status intact. [Automatic registry Git operations](operations.md#daily-
 | Record | Emission and limits, including newline |
 |---|---|
 | Progress/final | ≤4 KiB. Success stops reporting and flushes one `FINAL_EXIT` (`status: success`, code 0). Commands keep their exit codes, including nonzero incomplete work/policy differences. |
-| `alpaca.lifecycle.error` v4 | On caught failure flush type/message, latest accepted phase, elapsed seconds, available causes/traceback, then `FINAL_EXIT` (`status: error`). Keyboard interruption emits `status: aborted`, code 130. Errors ≤16 KiB. Oversized diagnostics are shortened with `truncated: true`. |
+| `alpaca.lifecycle.error` v4 | On caught failure flush type/message, latest accepted phase, elapsed seconds, available causes and up to the innermost 20 traceback frames, then `FINAL_EXIT` (`status: error`). The reporter marks shortened errors with `truncated: true`. If the full record exceeds 16 KiB, it retains the raising file, line and function when they fit. Keyboard interruption emits `status: aborted`, code 130. |
 | `alpaca.lifecycle.diagnostic` v4 | Immediate nonfatal records, e.g. cutoffs, Parquet rejections, cache/RSS summaries. Fields: `schema`, `schema_version`, `elapsed_seconds`, `phase`, `level` (`info`, `warning`, `error`), `message`. ≤16 KiB. Oversized messages shortened with `truncated: true`. An inner-adapter error may precede outer error/final records. Diagnostics leave held status, timer and command result intact. |
 
 Writes serialize and flush. Finalization never waits for a heartbeat and emits no later records. Reporting

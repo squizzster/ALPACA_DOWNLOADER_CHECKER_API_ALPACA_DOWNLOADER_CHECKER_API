@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from libs.alpaca_pricing_download.contract import ADJUSTMENTS, NEW_YORK, timestamp
 from libs.alpaca_pricing_download.storage import boundary_paths
-from libs.common.debug_trace import traced
+from libs.common.debug_trace import event, traced
 
 from .assignment_handoff import comparison, produce, selected
 from .contract import COMPUTATION_REVISION, VERSION, LineageError, document_digest, versions
@@ -275,6 +275,19 @@ def _continued_documents(view, report, indexes, previous, old):
 
 @traced("lineage_prepare_publication")
 def make_publication(view, evidence, report, deps, previous=None, old_boundaries=None, *, resume_closed=False):
+    try:
+        return _assemble_publication(
+            view, evidence, report, deps, previous, old_boundaries, resume_closed=resume_closed
+        )
+    except Exception as error:
+        # The failing source can be a different member from the group's seed.
+        symbol = view.symbol
+        error.add_note(f"Lineage publication failed for source {symbol}.")
+        event("lineage_publication_failure", symbol=symbol)
+        raise
+
+
+def _assemble_publication(view, evidence, report, deps, previous, old_boundaries, *, resume_closed):
     # This producer joins accepted pricing and completed identity decisions into
     # a new handoff. Preserve unchanged closed references; do not require consumers
     # to reconstruct ownership, coverage or numerical selection from raw evidence.

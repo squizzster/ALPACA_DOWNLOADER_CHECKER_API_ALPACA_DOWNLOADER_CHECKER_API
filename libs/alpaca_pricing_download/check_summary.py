@@ -3,6 +3,7 @@
 import json
 import sqlite3
 import uuid
+from bisect import bisect_left
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from datetime import date
@@ -367,6 +368,31 @@ def selected_inputs(store, symbols):
         ):
             pending[symbol].add(owner)
     return {"complete": complete and not legacy, "entries": entries, "pending": pending}
+
+
+def selected_source_generations(store, symbols, *, snapshot=None):
+    """Bind selected pricing publications under their locks without decoding accepted endpoints."""
+    if not symbols or not summary_path(store).exists():
+        return {}
+    with _connection(store, readonly=True, allow_legacy=True) as db:
+        if snapshot is not None and _token(db) == tuple(snapshot["token"]):
+            entries = snapshot["entries"]
+            result = {}
+            for symbol in symbols:
+                pos = bisect_left(entries, symbol, key=lambda entry: entry["symbol"])
+                if pos < len(entries) and entries[pos]["symbol"] == symbol:
+                    result[symbol] = entries[pos].get("source_sha256")
+            return result
+        if db.execute("PRAGMA user_version").fetchone()[0] != FORMAT:
+            return {}
+        return dict(
+            db.execute(
+                "SELECT symbol, source_sha256 FROM entries AS e WHERE symbol IN (SELECT value FROM json_each(?)) "
+                "AND EXISTS (SELECT 1 FROM state WHERE singleton=1 AND complete=1) "
+                "AND NOT EXISTS (SELECT 1 FROM pending AS p WHERE p.symbol=e.symbol AND p.owner='pricing')",
+                (json.dumps(sorted(symbols)),),
+            )
+        )
 
 
 def price_entry(root, source, *, published=True, endpoints=None, source_sha256=None):

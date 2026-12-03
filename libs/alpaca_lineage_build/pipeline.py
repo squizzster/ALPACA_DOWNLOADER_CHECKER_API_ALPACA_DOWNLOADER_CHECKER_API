@@ -157,25 +157,34 @@ def _handoff_added_rows(publication):
     return any(added.values())
 
 
-def _select_pending_pricing(store, members, index, pending, pricing_handoff):
+def _select_pending_pricing(store, members, index, pending, pricing_handoff, *, work_policy=None, snapshot=None):
     """Recover compact planning facts only for selected unfinished publications.
 
-    There is no in-memory producer result after interruption. Select that work's
-    current receipt once for planning; execution reselects under its writer locks.
+    A covered checkpoint supplies its planning control when the compact pricing
+    selector still names it. Other interrupted publications select their receipt.
     """
     selected = (set(members) & set(pending)) - pricing_handoff.keys()
     if not selected:
         return
     with storage.pricing_locks(store, selected, known=index["symbols"]) as locked:
-        for symbol, source in _current_sources(store, locked, known=index["symbols"]).items():
+        from .covered_history import pending_plans, publication
+
+        plans = pending_plans(store, locked, index, work_policy, snapshot)
+        for symbol in plans:
+            root = regular_path(store, f"end_of_day/pricing/{symbol}", published=True)
+            if regular_path(root, ".pending.json").exists():
+                raise LineageError(f"{symbol}: pricing publication incomplete; resume downloader first")
+        missing = locked - plans.keys()
+        if missing:
+            sources = _current_sources(store, missing, known=index["symbols"])
+            plans.update(
+                (symbol, publication(source, storage.document_digest(source)))
+                for symbol, source in sources.items()
+            )
+        for symbol, plan in plans.items():
             notice = read_update(store / "end_of_day/pricing" / symbol, published=True)
             pricing_handoff[symbol] = {
-                **{
-                    key: source[key] for key in ("latest_session_correction", "history_changes") if key in source
-                },
-                "source_sha256": storage.document_digest(source),
-                "history_start": source.get("history_start", HISTORY_START),
-                "request": source["latest_request"],
+                **plan,
                 "changed": notice is not None,
                 "changed_from": notice["from"] if notice is not None else None,
                 "pending_update": notice,
@@ -314,7 +323,7 @@ def _select_dependency_suffixes(
         ),
         continued_correction_advance=work_policy.continued_correction_advance if work_policy else None,
         missing_route=route_selector(Path(store) / "end_of_day/lineage", index),
-        dated_route=dated_route_selector(index),
+        dated_route=dated_route_selector(index, work=work_policy.work if work_policy else None),
         lineage_generations={
             symbol: index["symbols"][symbol]["sha256"]
             for symbol in groups
@@ -912,7 +921,13 @@ def run_lineage(
                     evidence_client.supports_plans or callable(getattr(pricing_client, "execute_plan", None))
                 ):
                     _select_pending_pricing(
-                        store, members, index, members if full_scan else checks["checks"], handoff
+                        store,
+                        members,
+                        index,
+                        members if full_scan else checks["checks"],
+                        handoff,
+                        work_policy=work_policy,
+                        snapshot=context.summary,
                     )
                 dependency_groups = (
                     {} if acknowledge_published_dependencies and work_policy is not None else None

@@ -78,7 +78,7 @@ def check_retained_source(
     pending=None,
     indexed_generation=None,
     lineage_generation=None,
-    dated_scopes=(),
+    dated_route=None,
 ):
     """Check a selected source independently of active-summary eligibility."""
     store = Path(store).absolute()
@@ -175,7 +175,8 @@ def check_retained_source(
             source = publication["source"]
             request = _refresh_request(symbol, source, source_sha256=publication["source_sha256"])
         routes = {}
-        if dated_scopes and endpoints["all"] and indexed_generation == request["source_sha256"]:
+        dated_scopes = dated_route(symbol, request["source_sha256"], source) if dated_route else ()
+        if dated_scopes and endpoints["all"]:
             from .live_check import comparison_windows, select_dated_endpoints
 
             first, last = endpoints["all"][0], endpoints["all"][-1]
@@ -969,7 +970,7 @@ def acquire_retained(
             continue
         asof = acquisition_asof(source, end)
         try:
-            scopes = dated_route(symbol, source_generations.get(symbol)) if dated_route else ()
+            scopes = dated_route(symbol, source_generations.get(symbol), source) if dated_route else ()
             if scopes and endpoints["all"]:
                 entry = {
                     "symbol": symbol,

@@ -108,7 +108,8 @@ def update_everything(
     """Fresh check -> same-span replacement/lineage -> append -> lineage -> summary.
 
     Freeze the completed-session target before any recovery or requests. Stage
-    handoffs stay in memory; producer journals and pending notices own retries.
+    handoffs stay in memory. Producer journals, workflow obligations and pending
+    notices retain the selected work across interruption.
     """
     context = accept_context(store, context, work_policy)
     if workers not in (1, 2, 3):
@@ -204,25 +205,23 @@ def update_everything(
                     store, (e["symbol"] for e in snapshot["entries"] if e["end_exclusive"][:10] < end)
                 ),
             )
+            covered = snapshot.get("covered_publications", {})
+            publications = {item["symbol"]: item for item in appended["results"] if "source_sha256" in item}
+            publications.update(
+                (item["symbol"], covered[item["symbol"]])
+                for item in appended["results"]
+                if item.get("mode") == "unchanged" and item["symbol"] in covered
+            )
+            approved_generations = {symbol: item["source_sha256"] for symbol, item in publications.items()}
             if work_policy is not None:
                 work_policy.record_results(appended, stage="append")
                 work_policy.carry_correction_completions(appended["results"])
-                work_policy.history_approved.update(
-                    {
-                        item["symbol"]: item["source_sha256"]
-                        for item in appended["results"]
-                        if "source_sha256" in item
-                    }
-                )
-            completed_generations.update(
-                (item["symbol"], item["source_sha256"])
-                for item in appended["results"]
-                if "source_sha256" in item
-            )
+                work_policy.history_approved.update(approved_generations)
+            completed_generations.update(approved_generations)
             selected = [
                 row["symbol"]
                 for row in appended["results"]
-                if row["status"] != "failed" and row.get("mode") == "append"
+                if row["status"] != "failed" and (row.get("mode") == "append" or row["symbol"] in covered)
             ]
             if selected:
                 processed = set()
@@ -246,9 +245,7 @@ def update_everything(
                     work_policy=work_policy,
                     context=context,
                     progress=progress,
-                    pricing_handoff={
-                        item["symbol"]: item for item in appended["results"] if "source_sha256" in item
-                    },
+                    pricing_handoff=publications,
                     on_pricing=(
                         (lambda pricing_stage, values: progress("lineage_dependency_" + pricing_stage, values))
                         if progress
@@ -286,9 +283,17 @@ def update_everything(
                     and index["symbols"].get(symbol, {}).get("source_sha256") == generation
                 ):
                     correction = work_policy.work.get(symbol, {}).get("correction_id") if work_policy else None
-                    context.cache_history(
-                        "check", symbol, (dict(entry), generation, correction), completed_scopes[symbol]
-                    )
+                    check = (dict(entry), generation, correction)
+                    prior = context.history_checks.get(symbol)
+                    scope = completed_scopes[symbol]
+                    if (
+                        prior is not None
+                        and context.history_scope("check", symbol, prior) is scope
+                        and context.check_route(symbol, prior) is not None
+                    ):
+                        # Lineage accepted the successor produced by this routed append.
+                        check += (index["symbols"][symbol]["sha256"],)
+                    context.cache_history("check", symbol, check, scope)
         return result
     except (RuntimeError, OSError, ValueError) as error:
         if work_policy is not None and not getattr(error, "work_failure_recorded", False):

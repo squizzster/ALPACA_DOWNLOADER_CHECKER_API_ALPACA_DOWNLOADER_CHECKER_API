@@ -1044,3 +1044,6 @@ An exactly rejected missing auxiliary may retain metadata and complete alongside
 histories without inventing an empty source. Exclude arbitrary failures, seeds and retained series.
 [Acquisition](../libs/alpaca_lineage_build/acquisition.py) records rejected request, evidence and obligation before
 acknowledgement. Auxiliary-only reselection preserves the group.
+When the group has accepted its priced inputs, it can acknowledge the auxiliary's exact rejection while
+a priced member still awaits its own history check. A changed request range or mapping requires a new
+outcome for that auxiliary.

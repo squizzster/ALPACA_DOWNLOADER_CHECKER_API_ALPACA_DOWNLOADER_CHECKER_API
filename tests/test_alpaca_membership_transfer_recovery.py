@@ -12,6 +12,7 @@ from libs.alpaca_lineage_build import membership_transfer_recovery, recovery_han
 from libs.alpaca_lineage_build.context import OperationContext
 from libs.alpaca_lineage_build.continuation import validate_handoff
 from libs.alpaca_lineage_build.contract import LineageError
+from libs.alpaca_pipeline.state import export_recovery, restore_recovery
 from libs.alpaca_pricing_download import check_summary
 from libs.alpaca_serving_catalogue import policy
 from libs.alpaca_serving_catalogue import storage as serving_storage
@@ -20,6 +21,57 @@ from libs.alpaca_serving_catalogue.producer import maintain
 
 
 class TransferRecoveryTests(unittest.TestCase):
+    def test_serving_publication_touches_only_replaced_locators_after_stage_restore(self):
+        class NoRecordScan(dict):
+            def items(self):
+                raise AssertionError("catalogue publication enumerated unrelated operation records")
+
+        class HeldLocator(str):
+            def __hash__(self):
+                if self.protected:
+                    raise AssertionError("catalogue publication visited an unchanged serving peer")
+                return super().__hash__()
+
+        peer = HeldLocator("PEER")
+        peer.protected = False
+        body = {"accepted": True}
+        flat = {
+            ("serving_group", ("old", peer)): body,
+            ("serving_group", ("old", "REPLACED")): {"retiring": True},
+            ("serving_group", ("unrelated", "OTHER")): body,
+            **{("assignment", (str(i), "current_month", "sha")): body for i in range(500)},
+        }
+        store = self.store.absolute()
+        with recovery_handoffs.operation(store):
+            restore_recovery(store, {"store": str(store), "values": flat}, lambda value: value)
+            selected = recovery_handoffs._selected.get()
+            protected = NoRecordScan(selected[1])
+            token = recovery_handoffs._selected.set((store, protected))
+            try:
+                peer.protected = True
+                recovery_handoffs.serving_published(store, "old", "intermediate", {"REPLACED"})
+                recovery_handoffs.serving_published(store, "intermediate", "new", {"ABSENT"})
+                recovery_handoffs.serving_published(store, "stale", "unrelated", {"OTHER"})
+                peer.protected = False
+                self.assertIsNone(recovery_handoffs.recall(store, "serving_group", ("old", peer)))
+                self.assertIsNone(recovery_handoffs.recall(store, "serving_group", ("new", "REPLACED")))
+                self.assertEqual(body, recovery_handoffs.recall(store, "serving_group", ("new", peer)))
+                self.assertEqual(body, recovery_handoffs.recall(store, "serving_group", ("unrelated", "OTHER")))
+                # Stage snapshots retain the existing flat key contract and all aliases.
+                values = recovery_handoffs.export_values(dict(protected))
+                expected = dict(flat)
+                expected["serving_group", ("new", peer)] = expected.pop(("serving_group", ("old", peer)))
+                del expected["serving_group", ("old", "REPLACED")]
+                self.assertEqual(values, expected)
+                for key, value in expected.items():
+                    self.assertIs(values[key], value)
+            finally:
+                peer.protected = False
+                recovery_handoffs._selected.reset(token)
+        with recovery_handoffs.operation(store):
+            restore_recovery(store, {"store": str(store), "values": values}, lambda value: value)
+            self.assertEqual(values, export_recovery(store, lambda value: value)["values"])
+
     def setUp(self):
         fixture.PublicCommonPipelineTests.setUp(self)
         self.assertEqual(

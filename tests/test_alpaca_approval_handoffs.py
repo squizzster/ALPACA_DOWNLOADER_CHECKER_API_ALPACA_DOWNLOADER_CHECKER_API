@@ -171,9 +171,15 @@ class ApprovalHandoffTests(unittest.TestCase):
             self.assertNotEqual(universe_state.read_state(case.store)["work"]["AAA"]["status"], "complete")
             self.assertEqual(self.publications(case), before)
             case.pages.clear()
-            result = case.update(retry_blocked=True)
+            with (
+                patch.object(
+                    case.pricing, "_get", side_effect=AssertionError("repeated accepted pricing check")
+                ),
+                patch.object(storage, "read_receipt", side_effect=AssertionError("current group reopened")),
+            ):
+                result = case.update(retry_blocked=True)
             self.assertTrue(result["complete"], result)
-            self.assertTrue(case.pages, "an uncommitted approval must receive a fresh check")
+            self.assertFalse(case.pages)
             self.assertEqual(self.publications(case), before)
             self.assert_no_serving_work(result)
 
@@ -203,6 +209,62 @@ class ApprovalHandoffTests(unittest.TestCase):
             self.assertTrue(result["complete"], result)
             self.assertEqual(self.publications(case), before)
             self.assert_no_serving_work(result)
+
+    def test_catalogue_renewal_transfers_only_the_same_covered_price_identity(self):
+        for changed_id in (False, True):
+            with self.subTest(changed_id=changed_id), self.ready_case() as case:
+                self.deny_check(case)
+                record = universe_state.record_outcome
+
+                def before_ack(store, symbol, **options):
+                    if symbol == "AAA" and options["status"] == "complete":
+                        raise ProcessInterrupted("before pricing acknowledgement")
+                    return record(store, symbol, **options)
+
+                with (
+                    patch.object(universe_state, "record_outcome", before_ack),
+                    self.assertRaises(ProcessInterrupted),
+                ):
+                    case.update(retry_blocked=True)
+                initial = universe_state.read_state(case.store, symbols=["AAA"])["work"]["AAA"][
+                    "covered_history"
+                ]
+                record_asset = {**asset("AAA"), "name": "Changed company description"}
+                if changed_id:
+                    record_asset["id"] = "different-issuer"
+                case.records[:] = [record_asset]
+                case.identity = CatalogueClient(case.records)
+                accept = universe_state.accept
+
+                def after_selection(*args, **kwargs):
+                    accept(*args, **kwargs)
+                    raise ProcessInterrupted("after catalogue selection commits")
+
+                with (
+                    patch.object(universe_state, "accept", after_selection),
+                    self.assertRaises(ProcessInterrupted),
+                ):
+                    case.update(retry_blocked=True)
+                updated = universe_state.read_state(case.store, symbols=["AAA"])["work"]["AAA"]
+                self.assertNotEqual(updated["obligation_id"], initial["obligation_id"])
+                if changed_id:
+                    self.assertTrue(updated["invalidate_pricing"])
+                    self.assertNotIn("covered_history", updated)
+                    continue
+                self.assertEqual(
+                    updated["covered_history"], {**initial, "obligation_id": updated["obligation_id"]}
+                )
+                with patch.object(
+                    case.pricing, "_get", side_effect=AssertionError("descriptive metadata repeated pricing")
+                ):
+                    result = case.update(retry_blocked=True)
+                self.assertTrue(result["complete"], result)
+                after = self.publications(case)
+                self.assertEqual(after["entry"]["source_sha256"], initial["publication"]["source_sha256"])
+                self.assertEqual(
+                    after["entry"]["projection"]["last_observed_symbol_lookup"]["asset"]["name"],
+                    record_asset["name"],
+                )
 
     def test_producer_completion_expires_when_any_group_generation_or_obligation_changes(self):
         with self.ready_case() as case:

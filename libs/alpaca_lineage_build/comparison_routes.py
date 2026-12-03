@@ -9,29 +9,109 @@ def dated_price_scopes(indexed):
     )
 
 
-def dated_routes(index, entries):
+def selected_route_source(store, *, sources=None, generations=None, work=None):
+    """Borrow a held pricing receipt, selecting one only for a stale, relevant route."""
+    from libs.alpaca_pricing_download.append import select_source_generations
+    from libs.alpaca_pricing_download.contract import DownloadError
+
+    sources = {} if sources is None else sources
+    generations = {} if generations is None else generations
+    work = work or {}
+
+    def select(symbol, generation):
+        item = work.get(symbol, {})
+        if item.get("invalidate_pricing") or item.get("refresh_metadata"):
+            return None
+        if symbol not in generations:
+            generations.update(select_source_generations(store, [symbol], selections=sources))
+        if generations[symbol] != generation:
+            raise DownloadError(f"{symbol}: pricing generation changed before dated comparison")
+        return sources.get(symbol)
+
+    return select
+
+
+def _unchanged_scopes(indexed, scopes, source):
+    """Pricing ancestry protects old rows. Lineage supplies their interpretation."""
+    if not source:
+        return ()
+    projection = indexed["projection"]
+    old, new = projection.get("pricing_request") or {}, source["latest_request"]
+    evidence = projection.get("acquisition_evidence_sha256")
+    if (
+        not evidence
+        or evidence != source.get("acquisition_evidence_sha256")
+        or source.get("symbol") != old.get("symbol")
+    ):
+        return ()
+    if any(not old.get(key) or new.get(key) != old[key] for key in ("symbol", "feed", "currency", "timeframe")):
+        return ()
+    old_end, new_end = old.get("end_exclusive"), new["end_exclusive"]
+    if not old_end or not old.get("asof") or new_end < old_end:
+        return ()
+    # Current-label requests roll with coverage. A historical request pins its asof.
+    old_pin = None if old["asof"] == old_end[:10] else old["asof"]
+    new_pin = None if new["asof"] == new_end[:10] else new["asof"]
+    if old_pin != new_pin:
+        return ()
+    for change in source.get("history_changes", ()):
+        if change["source_sha256"] == indexed["source_sha256"]:
+            changed = change["changed_from"]
+            if changed is None:
+                return scopes
+            affected = [scope for scope in scopes if scope["end_exclusive"] > changed]
+            # Never make an overlapping candidate unambiguous by dropping its peer.
+            return tuple(
+                scope
+                for scope in scopes
+                if scope["end_exclusive"] <= changed
+                and all(other["start"] >= scope["end_exclusive"] for other in affected)
+            )
+    return ()
+
+
+def dated_routes(index, entries, *, select_source=None):
+    from libs.alpaca_pricing_download.contract import NEW_YORK, timestamp
+
     result = {}
     for entry in entries:
         symbol = entry["symbol"]
         selected = index["symbols"].get(symbol) or {}
         generation = entry.get("source_sha256")
-        if (
-            generation
-            and selected.get("source_sha256") == generation
-            and (scopes := dated_price_scopes(selected))
-        ):
+        if not generation or not (scopes := dated_price_scopes(selected)):
+            continue
+        if selected.get("source_sha256") != generation:
+            if select_source is None or entry.get("tail_all") is None:
+                continue
+            days = (
+                timestamp(row[0]).astimezone(NEW_YORK).date().isoformat()
+                for row in (entry["first_all"], *entry["tail_all"])
+            )
+            if not any(
+                scope["start"] <= day < scope["end_exclusive"] and scope["asof"] != entry["asof"]
+                for day in days
+                for scope in scopes
+            ):
+                continue
+            scopes = _unchanged_scopes(selected, scopes, select_source(symbol, generation))
+        if scopes:
             result[symbol] = scopes
     return result
 
 
-def dated_route_selector(index):
-    def select(symbol, source_generation):
+def dated_route_selector(index, *, work=None):
+    work = work or {}
+
+    def select(symbol, source_generation, source=None):
         entry = index["symbols"].get(symbol) or {}
-        return (
-            dated_price_scopes(entry)
-            if source_generation and entry.get("source_sha256") == source_generation
-            else ()
-        )
+        if not source_generation or not (scopes := dated_price_scopes(entry)):
+            return ()
+        if entry.get("source_sha256") == source_generation:
+            return scopes
+        item = work.get(symbol, {})
+        if item.get("invalidate_pricing") or item.get("refresh_metadata"):
+            return ()
+        return _unchanged_scopes(entry, scopes, source)
 
     return select
 

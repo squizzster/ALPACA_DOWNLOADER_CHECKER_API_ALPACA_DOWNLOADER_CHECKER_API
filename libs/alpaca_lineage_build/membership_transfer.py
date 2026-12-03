@@ -5,12 +5,25 @@ from libs.alpaca_pricing_download.contract import ADJUSTMENTS
 from .contract import LineageError
 
 
+def _rollover_runs(runs, previous_anchor, anchor):
+    # A forward rollover only consolidates existing logical partitions. Each
+    # accepted donor lies wholly in one of them and already has global positions.
+    if anchor < previous_anchor:
+        raise LineageError("backward membership-transfer rollover requires owning transfer recovery")
+    moved_to = "completed_years" if previous_anchor[:4] != anchor[:4] else "current_year"
+    return [
+        run if run["boundary"] in ("completed_years", moved_to) else {**run, "boundary": moved_to}
+        for run in runs
+    ]
+
+
 def carry_prefix(previous, current_receipt, prefix, *, unchanged_selection=False):
     """Carry an unconsumed transfer under an approved unchanged pricing prefix.
 
     The original serving donor remains the authority across append/rollover;
-    today's receipt must not replace its original generations. Current accepted
-    assignment metadata locates its positions in the new physical partitions.
+    today's receipt must not replace its original generations. Approved prefix
+    selections move with their partition at rollover. A reselected source
+    supplies choice metadata only for intersecting, changed assignments.
     A correction intersecting those positions selects explicit owning recovery.
     No old prices or assignments are reopened to recover a lost decision.
     """
@@ -19,18 +32,47 @@ def carry_prefix(previous, current_receipt, prefix, *, unchanged_selection=False
         return None
     if any(run["row_end"] > prefix[run["adjustment"]]["rows"] for run in prior["runs"]):
         raise LineageError("changed membership-transfer donor positions require owning transfer recovery")
-    if unchanged_selection and previous["anchor_month"] == current_receipt["anchor_month"]:
-        return {**prior, "pricing_generation": current_receipt["source_sha256"]}
+    result = {**prior, "pricing_generation": current_receipt["source_sha256"]}
+    if unchanged_selection:
+        if previous["anchor_month"] != current_receipt["anchor_month"]:
+            result["runs"] = _rollover_runs(
+                prior["runs"], previous["anchor_month"], current_receipt["anchor_month"]
+            )
+        return result
+    old_offsets = (previous.get("serving_ownership") or {}).get("offsets", {})
     runs = []
     for original in prior["runs"]:
         first_fragment = len(runs)
         offset, covered = 0, 0
         adjustment = original["adjustment"]
         for kind in ("completed_years", "current_year", "current_month"):
-            handoff = current_receipt["assignment_handoffs"][kind]
-            choices = handoff["observation_choices"]
-            part = choices["partitions"][choices["views"][adjustment]]
+            if offset >= original["row_end"]:
+                break
+            handoff = current_receipt.get("assignment_handoffs", {}).get(kind)
+            if handoff is None:
+                raise LineageError("missing membership-transfer positions require owning transfer recovery")
             count = handoff["ownership"][adjustment]["rows"]
+            if not count or offset + count < original["row_start"]:
+                offset += count
+                continue
+            prior_generation = previous.get("boundaries", {}).get(kind, {}).get("sha256")
+            prior_offset = 0 if kind == "completed_years" else old_offsets.get(adjustment, {}).get(kind)
+            if (
+                kind == original["boundary"]
+                and prior_generation is not None
+                and prior_generation == current_receipt.get("boundaries", {}).get(kind, {}).get("sha256")
+                and prior_offset == offset
+                and offset < original["row_start"]
+                and original["row_end"] <= offset + count
+            ):
+                # The same assignment at the same positions still owns this run.
+                runs.append(original)
+                covered = original["row_end"] - original["row_start"] + 1
+                break
+            choices = handoff.get("observation_choices")
+            if choices is None:
+                raise LineageError("missing membership-transfer selection requires owning transfer recovery")
+            part = choices["partitions"][choices["views"][adjustment]]
             for item in part["runs"]:
                 if item["row_start"] > count:
                     continue  # Physical current-year overlap is not logical history.
@@ -38,7 +80,7 @@ def carry_prefix(previous, current_receipt, prefix, *, unchanged_selection=False
                 last = min(original["row_end"], offset + item["row_end"], offset + count)
                 if first > last:
                     continue
-                if not unchanged_selection and (
+                if (
                     item["state"] not in {"selected", "conflict", "incomplete"}
                     or item["owner"] != original["new_public_id"]
                     or list(item["tickers"]) != original["labels"]
@@ -63,7 +105,7 @@ def carry_prefix(previous, current_receipt, prefix, *, unchanged_selection=False
             # an unchanged donor. Its completed run remains the authority while
             # those accepted positions still occupy the same physical boundary.
             runs[first_fragment:] = [original]
-    return {**prior, "pricing_generation": current_receipt["source_sha256"], "runs": runs}
+    return {**result, "runs": runs}
 
 
 def build(

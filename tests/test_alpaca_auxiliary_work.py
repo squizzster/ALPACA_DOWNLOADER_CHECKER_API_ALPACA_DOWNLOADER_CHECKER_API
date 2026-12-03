@@ -6,12 +6,13 @@ from unittest.mock import patch
 from test_alpaca_durable_maintenance import ActionCatalogueClient, ProcessInterrupted, fixture, rename
 from test_alpaca_lineage_build import asset
 from test_alpaca_phase4_finalization import invoke
-from test_alpaca_pricing_download import snapshot
+from test_alpaca_pricing_download import bar, snapshot
 from test_alpaca_universe_update import CatalogueClient
 
-from libs.alpaca_lineage_build import storage, universe_state
+from libs.alpaca_lineage_build import group_engine, storage, universe_state
 from libs.alpaca_lineage_build.pipeline import run_lineage
-from libs.alpaca_lineage_build.work_contract import obligation
+from libs.alpaca_lineage_build.registration import standalone_registration
+from libs.alpaca_lineage_build.work_contract import WorkPolicy, obligation
 from libs.alpaca_pricing_download.contract import BarsSymbolUnavailable
 from libs.alpaca_pricing_download.download import download_pricing
 from libs.alpaca_recovery_registry import load_labels
@@ -59,6 +60,7 @@ class AuxiliaryWorkTests(unittest.TestCase):
                 },
             )
         self.assertFalse((case.store / "end_of_day/pricing/DEP/source.manifest.json").exists())
+        return receipt
 
     def test_daily_and_standalone_publish_before_acknowledging_exact_auxiliary_rejection(self):
         for command in ("daily", "standalone"):
@@ -107,6 +109,139 @@ class AuxiliaryWorkTests(unittest.TestCase):
                 self.assert_published(case)
                 if boundary in {"journal", "acknowledgement"}:
                     self.assertEqual(len(attempts), count)
+
+    def test_restarted_append_finishes_parent_and_carries_current_auxiliary_rejection(self):
+        with fixture() as case:
+            prepare(case)
+            self.assertTrue(case.update()["complete"])
+            case.live["AAA"].append(bar("2026-10-19"))
+            with (
+                patch.object(group_engine, "finish_correlated_group", side_effect=ProcessInterrupted()),
+                self.assertRaises(ProcessInterrupted),
+            ):
+                case.update("2026-10-20")
+            result = case.update("2026-10-20")
+            self.assertTrue(result["complete"], result)
+            receipt = self.assert_published(case)
+            self.assertEqual(
+                "2026-10-20T00:00:00Z", receipt["unavailable_pricing"]["DEP"]["request"]["end_exclusive"]
+            )
+
+    def test_auxiliary_and_priced_parent_complete_their_own_obligations(self):
+        with fixture() as case:
+            prepare(case)
+            self.assertTrue(case.update()["complete"])
+            case.live["AAA"].append(bar("2026-10-19"))
+            download_pricing(case.store, "AAA", "2026-10-20", client=case.pricing)
+            with standalone_registration(case.store, "2026-10-20", registry=case.registry) as (register, policy):
+                policy.require(
+                    "AAA",
+                    "2026-10-20",
+                    reason="advance_summary_coverage",
+                    history_check=True,
+                    group={"AAA", "DEP"},
+                )
+                result = run_lineage(
+                    case.store,
+                    ["AAA"],
+                    identity_client=case.identity,
+                    pricing_client=case.pricing,
+                    work_policy=policy,
+                    end_date="2026-10-20",
+                    register_discoveries=register,
+                    context=policy.context,
+                )
+                self.assertEqual(0, result["failed"], result)
+                entries = policy.index["symbols"]
+                self.assertNotIn("AAA", policy.history_approved)
+                self.assertIsNone(policy.satisfying_entry("AAA", entries, {}))
+                self.assertIsNone(policy.satisfying_entry("DEP", entries, {"AAA": "pending lineage"}))
+                self.assertIs(policy.satisfying_entry("DEP", entries, {}), entries["AAA"])
+            work = universe_state.read_state(case.store)["work"]
+            self.assertEqual("pending", work["AAA"]["status"])
+            self.assertEqual("complete", work["DEP"]["status"])
+            self.assertEqual("unavailable_auxiliary_pricing", work["DEP"]["outcome"]["outcome"])
+
+    def test_scoped_recovery_consumes_published_rejection_without_legacy_workflow_stamp(self):
+        with fixture() as case:
+            attempts = prepare(case)
+            stamp = WorkPolicy.stamp
+
+            def legacy_stamp(policy, receipts, sources, end=None):
+                completed = stamp(policy, receipts, sources, end)
+                for receipt in receipts.values():
+                    receipt.pop("unavailable_obligations", None)
+                return {symbol: owner for symbol, owner in completed.items() if symbol in sources}
+
+            with patch.object(WorkPolicy, "stamp", legacy_stamp):
+                first = case.update()
+            self.assertEqual(["DEP"], [item["symbol"] for item in first["failures"]])
+            count = len(attempts)
+            retry_at = universe_state.read_state(case.store)["work"]["DEP"]["retry_after_utc"]
+            with (
+                patch.object(universe_state, "now_utc", return_value=retry_at),
+                patch.object(case.identity, "execute_plan", side_effect=AssertionError("metadata requested")),
+                patch(
+                    "libs.alpaca_lineage_build.pipeline.download_pricing",
+                    side_effect=AssertionError("prices requested"),
+                ),
+                patch(
+                    "libs.alpaca_lineage_build.pipeline.load_pricing",
+                    side_effect=AssertionError("prices reopened"),
+                ),
+                patch(
+                    "libs.alpaca_lineage_build.transform.correlate",
+                    side_effect=AssertionError("lineage repeated"),
+                ),
+                patch.object(storage, "publish", side_effect=AssertionError("lineage republished")),
+            ):
+                code, result, errors = invoke(
+                    case,
+                    "lineage",
+                    "update",
+                    "--symbol",
+                    "AAA",
+                    "--through",
+                    "2026-10-16",
+                    "--no-pricing-acquisition",
+                )
+            self.assertEqual(0, code, (result, errors))
+            self.assertTrue(result["complete"], result)
+            self.assertEqual(count, len(attempts))
+            outcome = universe_state.read_state(case.store)["work"]["DEP"]
+            self.assertEqual(
+                ("complete", "unavailable_auxiliary_pricing"), (outcome["status"], outcome["outcome"]["outcome"])
+            )
+
+    def test_extended_auxiliary_request_rejects_older_absence_until_new_scope_completes(self):
+        with fixture() as case:
+            attempts = prepare(case)
+            self.assertTrue(case.update()["complete"])
+            with standalone_registration(case.store, "2026-10-20", registry=case.registry) as (_, policy):
+                policy.require_dependencies({"AAA", "DEP"}, "2026-10-20", {"DEP"}, start="2016-01-01")
+            with patch(
+                "libs.alpaca_lineage_build.pipeline.download_pricing",
+                side_effect=AssertionError("prices requested"),
+            ):
+                code, result, _ = invoke(
+                    case,
+                    "lineage",
+                    "update",
+                    "--symbol",
+                    "AAA",
+                    "--through",
+                    "2026-10-19",
+                    "--no-pricing-acquisition",
+                )
+            self.assertEqual(1, code, result)
+            self.assertEqual(["DEP"], result["pending_work"])
+            self.assertEqual(1, len(attempts))
+            case.live["AAA"].append(bar("2026-10-19"))
+            result = case.update("2026-10-20")
+            self.assertTrue(result["complete"], result)
+            self.assertEqual(2, len(attempts))
+            self.assertNotEqual(attempts[0]["end"], attempts[1]["end"])
+            self.assert_published(case)
 
     def test_changed_metadata_keeps_a_published_auxiliary_in_its_owning_group(self):
         with fixture() as case:

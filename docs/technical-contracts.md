@@ -233,9 +233,14 @@ schema acceptance without reopening it. Missing/incompatible required handoffs s
 | 36 additions | `sourced_rename_membership` is null or a completed v1 group result with certificates/issues, including empty results. `sourced_rename_ownership` is null or a v1 source scope with symbol, observed first/last dates and membership certificate's `action_id`. Metadata applicability governs membership independently of price ancestry. Source applicability governs row ownership. Legacy completions retain their accepted scope. They neither supply fresh assertions nor extend certificates to new rows. [Sourced events](lineage.md#sourced-event-facts) |
 | 37 additions | `public_common_continuation_membership` and mapped-source `public_common_continuation_ownership` are independent v1 handoffs. `security_relations` completes a non-union projection with nullable provider/public endpoint IDs. `membership_only_rebind` is null or binds exact old receipt, pricing, assignment and unchanged numerical source/view/row/date selection to an accepted public ID. V1 preserves labels. V3 records separate `old_labels` and current `labels` for primary dated metadata refinement, including unchanged ID. Changed numerical selection cannot claim unchanged-run approval. |
 
-Approved appends retain original donor generations until serving consumes them. Rollover projects donor
-positions from accepted assignment metadata into current partitions. Donor-intersecting correction or changed
-selection requires owning transfer recovery, never implicit historical validation.
+Approved appends retain original donor generations until serving consumes them. When the selection survives
+a forward month or year rollover, only its logical partition name changes. The donor keeps its global row
+positions, dates, labels and ownership. If a source is reselected, the same assignment generation at the same
+positions still establishes its donor run. A changed assignment needs explicit numerical choices for its
+intersecting rows. A correction inside the donor, a lost selection, a changed owner or label, or missing
+required evidence selects owning transfer recovery. When a peer changes a closed source's numerical choices,
+publication retains the previous assignment references separately so it can install the changed assignments
+and project their serving ownership.
 
 Closed-source format 37 carries both earlier ownership fields, null where legacy asserted no certificate, and
 `closed_source_handoff_version: 1`. Ordinary recovery selects only pending serving groups whose compact index
@@ -741,7 +746,7 @@ registration retains full selection.
 **Acknowledgement.** Lineage stamps only satisfied locked inputs. Coverage cannot retire unperformed
 refresh/correction or failed checks. Completed replacements/extensions survive interrupted acknowledgement. A
 matching last row cannot establish either. Acknowledgement alone creates no lineage/serving generation.
-Unchanged retry uses accepted index coverage/group plus fresh check bound to pricing generation. Producer lends
+Unchanged retry uses accepted index coverage/group plus the applicable check bound to pricing generation. Producer lends
 checked input completion in memory, bound to obligation and every selected group generation. Later history
 approval consumes it without reopening the group. Pending work, renewed obligation or changed group generation
 invalidates. Durable records acknowledge the actual publication. Interruption before acknowledgement leaves work
@@ -782,11 +787,27 @@ affected group. Evaluate accepted evidence through ordinary lineage/journal. Com
 or leaves comparison outstanding. On restart current receipt supplies decision, pricing owner any completed
 comparison bound to selected route generation.
 
+For a closed dated route, a later pricing generation can retain the original mapping for that interval
+when its selected source identifies the accepted ancestor, the route predates any changed rows, and the
+acquisition mapping still applies. The live comparison selects only its usual first and tail sessions.
+
+When pricing already covers the target and a pending history check matches, the workflow records the
+selected pricing publication and observed rows before lineage starts. A lagging lineage group consumes
+that publication directly. On restart the pending obligation can supply the approval for the same store,
+symbol, pricing generation, summary entry, cutoff, acquisition mapping and correction. A dated comparison
+also binds its lineage route generation. If recording descriptive evidence renews the obligation, the
+evidence producer can carry the approval forward when the same request and identity mapping still apply.
+On a cold restart, the pricing summary binds the saved planning inputs to the current source generation.
+Lineage reads the selected price notice for the publication. Workflow completion releases the record.
+A current peer with no pending work requires no additional source or lineage read.
+
 Carry completed comparisons, including differing results, through peer failures. Each binds summary entry,
 pricing generation, accepted selectors and current allowed scope. It selects unchanged, latest correction or
 full replacement via pricing. Append approval additionally binds current correction obligation, excluding
 renewed corrections. Successful corrections/appends retain approvals once lineage accepts exact generations,
-even on peer failure. Incomplete lineage cannot lend approval. Refresh forwards completed independent subset
+even on peer failure. For a dated comparison, the approved append retains the lineage route selected for
+the successor pricing generation. A later route change invalidates that approval. Incomplete lineage
+cannot lend approval. Refresh forwards completed independent subset
 even when aggregate incomplete. A legacy-tail metadata publication also completes its lineage generation handoff
 without repeated tail assembly or comparison. Exclude failed/restricted dependency groups. Successful peers
 acknowledge without reopening completed lineage.
@@ -807,7 +828,7 @@ widen earlier approval. Producer-derived approvals require actual lineage index 
 summary. Missing mapping evidence selects metadata/lineage recovery before provider work. Another price
 comparison cannot provide it.
 
-**Durable corrections.** Peer approvals expire with the operation. Pending corrections retain scope, cause,
+**Durable corrections.** Peer approvals held only in memory expire with the operation. Pending corrections retain scope, cause,
 source generation, mapping, coverage and usable observations. Consume applicable pending decisions without
 comparing again. A changed generation invalidates both full and latest-session scope. Fresh completed result
 owns the new scope. V3 accumulates raw/adjusted trigger rows under store, symbol, generation, mapping and
@@ -1127,6 +1148,10 @@ dated matches and ID/group/input references. Incompatible duplicate IDs abort. P
 schema, policy, time, completeness and transaction token. Readers never hash the database. Compact selection
 serves status, preview, snapshots and unchanged work. Open checkpoints only for selected changed groups.
 Matching contributions require neither validation nor rewrite.
+
+Each component checks coverage against its selected lineage members. On publication, the recovery cache
+retires the replaced groups and carries the surviving group map to the new catalogue generation. Its cost
+is independent of the number of held pricing partitions, receipts and unrelated lineage members.
 
 Serving SQLite writers wait up to 120 seconds on contention with public snapshots. Timeout/interruption rolls
 back transaction. Pricing/lineage journals retain constructed artifacts. Existing rollback

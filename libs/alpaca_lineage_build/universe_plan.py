@@ -125,7 +125,7 @@ def boundaries(
     }
 
 
-def changed_evidence(index, observation, evidence_client, *, excluded=(), work=None):
+def changed_evidence(index, observation, evidence_client, *, excluded=(), work=None, checked_lookups=None):
     """Positive evidence selects groups; failed exact lookups remain explicit work."""
     catalogue = by_symbol(observation)
     changed, mapping, failures = set(), set(), {}
@@ -146,7 +146,12 @@ def changed_evidence(index, observation, evidence_client, *, excluded=(), work=N
             continue
         for previous in lookups:
             label = previous["lookup"]
-            if label not in catalogue or label in excluded:
+            if label in excluded:
+                continue
+            if label not in catalogue:
+                # Catalogue omission leaves the previously selected identity in place.
+                if checked_lookups is not None and symbol in checked_lookups:
+                    checked_lookups[symbol].add(label)
                 continue
             try:
                 current = evidence_client.get_symbol_lookup(label)
@@ -160,6 +165,8 @@ def changed_evidence(index, observation, evidence_client, *, excluded=(), work=N
                 }
                 continue
             asset = compact_asset(current["asset"]) if current.get("asset") else None
+            if checked_lookups is not None and symbol in checked_lookups:
+                checked_lookups[symbol].add(label)
             if lookup_fact(previous) != lookup_fact(current):
                 changed.add(symbol)
                 old = previous.get("asset") or {}
@@ -228,8 +235,14 @@ def select_work(accepted, observation, evidence_client, end_date, *, retry_block
         for s in restrictions
         for identifier in state["work"][s].get("outcome", {}).get("request_identifiers", [])
     )
+    checked_lookups = {symbol: set() for symbol, item in state["work"].items() if item.get("covered_history")}
     changed, mapping, failures = changed_evidence(
-        index, observation, evidence_client, excluded=excluded, work=state["work"]
+        index,
+        observation,
+        evidence_client,
+        excluded=excluded,
+        work=state["work"],
+        checked_lookups=checked_lookups,
     )
     listing_dates = {}
     mapping_groups = set().union(*(graph.closure({s}) for s in mapping)) if mapping else set()
@@ -285,7 +298,7 @@ def select_work(accepted, observation, evidence_client, end_date, *, retry_block
     maintained = (
         discovered | (stored_active - (catalogue.keys() - current_active)) | (current_active & entries.keys())
     )
-    summarized = {e["symbol"] for e in accepted["summary"]["entries"]}
+    summarized = {e["symbol"]: e for e in accepted["summary"]["entries"]}
     for symbol in maintained:
         entry = entries.get(symbol)
         if entry is None:
@@ -464,6 +477,19 @@ def select_work(accepted, observation, evidence_client, end_date, *, retry_block
         prior = state["work"].get(symbol, {})
         unfinished = prior.get("status") not in (None, "complete") and symbol not in satisfied_labels
         work[symbol] = obligation(item, prior if unfinished else None)
+        if unfinished and symbol in checked_lookups.get(symbol, ()) and symbol not in mapping_groups:
+            from .covered_history import carry_renewed
+
+            carry_renewed(
+                prior,
+                work[symbol],
+                accepted["store"],
+                symbol,
+                end_date,
+                entries.get(symbol),
+                entry=summarized.get(symbol),
+                new_route_input=bool(item["required_lookups"].keys() - checked_lookups[symbol]),
+            )
     registered = set(entries)
     deferred_labels = {item["symbol"] for item in deferred}
     restricted_groups = set().union(*(graph.closure({s}) for s in deferred_labels)) if deferred_labels else set()

@@ -6,15 +6,19 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
+from test_alpaca_end_of_day_api import NativeCase
+
 from libs.alpaca_end_of_day_security_correlation import (
     public_common_continuation,
     security_relations,
     sourced_rename,
 )
-from libs.alpaca_lineage_build import source_work
+from libs.alpaca_lineage_build import membership_updates, pricing, source_work, storage
 from libs.alpaca_lineage_build.contract import LineageError
+from libs.alpaca_lineage_build.correlation_policy import load_authorized_policy
 from libs.alpaca_lineage_build.source_work_contract import SourceWorkPlan
 from libs.alpaca_lineage_build.work_contract import WorkPolicy, obligation, restriction, satisfied
+from libs.alpaca_pricing_download.contract import ADJUSTMENTS
 
 
 def evidence(identifier="uuid-aaa"):
@@ -91,6 +95,26 @@ class GenericSourceWorkTests(TestCase):
             {"AAA": selected}, {"AAA": evidence("competitor")}, {}, cache={}
         )
         self.assertEqual(result.dispositions, {"AAA": "C"})
+
+    def test_correction_prefix_cannot_execute_a_full_scope_membership_plan(self):
+        selected = control()
+        selected.accepted_reuse = False, True
+        selected.source_sha256 = "latest-session-correction"
+        with (
+            patch.object(source_work, "unchanged_rows", side_effect=AssertionError("pricing approval repeated")),
+            patch.object(
+                source_work, "retained_ownership_report", side_effect=AssertionError("ownership replay")
+            ),
+            self.assertRaisesRegex(LineageError, "requires its unchanged accepted source bindings"),
+        ):
+            source_work.prepare_group_evidence_and_source_work(
+                {"AAA": selected},
+                {"AAA": selected.accepted_provider_evidence},
+                {},
+                cache={},
+                ruleset=SimpleNamespace(membership_refinement=membership_updates.NAME),
+                accepted_membership_plan={"store": str(selected.store), "plan": {}},
+            )
 
     def test_authored_facts_cannot_be_new_source_work(self):
         selected = control()
@@ -235,6 +259,95 @@ class GenericSourceWorkTests(TestCase):
                 )
             self.assertEqual({"AAA"} if accepted else set(), set(consume.call_args.kwargs["retained"]))
             self.assertEqual(accepted, bool(choices.call_count))
+
+
+class ClosedSourceObservationPublicationTests(NativeCase):
+    def test_peer_choice_changes_the_published_assignments_and_preserves_the_previous_generation(self):
+        index = storage.read_index(self.root)
+        entry = index["symbols"]["TEST"]
+        previous = storage.read_receipt(self.root, "TEST", index)
+        source = pricing.load_source(self.store / "end_of_day/pricing/TEST", "TEST")
+        control = pricing.metadata_source_control(
+            self.store, "TEST", source, previous["source_sha256"], previous, accepted_reuse=(True, True)
+        )
+        control.previous_receipt_generation = entry["sha256"]
+        selected_plan = SourceWorkPlan({"TEST": "retained"}, {}, {}, {}, {}, {}, {}, False)
+        closed = source_work.closed_source(control, selected_plan)
+        old_handoffs = dict(previous["assignment_handoffs"])
+        old_boundaries = dict(previous["boundaries"])
+        decisions = {
+            position: {
+                "observation_selection": "superseded",
+                "observation_tickers": ["TEST"],
+                "day": bar["t"][:10],
+                "timestamp": bar["t"],
+            }
+            for position, bar in enumerate(self.bars, 1)
+        }
+        changes = {adjustment: decisions for adjustment in ADJUSTMENTS}
+        completed = ({"TEST": closed}, {}, {}, {"TEST": changes}, None)
+        evidence = {"TEST": previous["evidence"]}
+        cache = {}
+        policy = load_authorized_policy()
+        selected = {"TEST": control}
+
+        def execute():
+            return source_work.execute_source_work(
+                self.store, self.root, selected, evidence, {}, selected_plan, policy, cache, loader=self.fail
+            )
+
+        with (
+            patch.object(source_work, "_decide_source_work", return_value=completed) as decide,
+            patch.object(source_work, "unchanged_rows", side_effect=AssertionError("repeated pricing approval")),
+            patch.object(
+                source_work, "continuing_request", side_effect=AssertionError("repeated mapping approval")
+            ),
+        ):
+            result = execute()
+            with (
+                patch.object(
+                    source_work, "assignment_documents", side_effect=AssertionError("assignment reread")
+                ),
+                patch.object(
+                    source_work.source_observations,
+                    "apply_selection",
+                    side_effect=AssertionError("choice replay"),
+                ),
+            ):
+                self.assertIs(result, execute())
+        decide.assert_called_once()
+        receipts, documents, _, _ = result
+        changed = receipts["TEST"]
+        self.assertEqual(previous["boundaries"], old_boundaries)
+        for kind, handoff in old_handoffs.items():
+            self.assertIs(previous["assignment_handoffs"][kind], handoff)
+        self.assertEqual(set(documents["TEST"]), {"current_year", "current_month"})
+        self.assertIs(changed["assignment_handoffs"]["completed_years"], old_handoffs["completed_years"])
+        self.assertNotEqual(changed["boundaries"]["current_month"], old_boundaries["current_month"])
+        with (
+            storage.writer_lock(self.store),
+            storage.pricing_locks(self.store, {"TEST"}, known=index["symbols"]),
+        ):
+            storage.publish(
+                self.store,
+                self.root,
+                index,
+                receipts,
+                documents,
+                {},
+                previous={"TEST": previous},
+                sources={"TEST": source},
+            )
+        installed = storage.read_receipt(self.root, "TEST", storage.read_index(self.root))
+        for kind in documents["TEST"]:
+            persisted = storage.read_boundaries(self.root, installed, kinds={kind})[kind]
+            for view in persisted["adjustments"]:
+                self.assertEqual({"superseded"}, {part["observation_selection"] for part in view["segments"]})
+        for adjustment in ADJUSTMENTS:
+            self.assertEqual(
+                [{"owner": [None, None], "rows": len(self.bars)}],
+                installed["serving_ownership"]["views"][adjustment]["ownership"],
+            )
 
 
 class GenericWorkObligationTests(TestCase):

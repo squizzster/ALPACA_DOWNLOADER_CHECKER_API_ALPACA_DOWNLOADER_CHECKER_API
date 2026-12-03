@@ -32,6 +32,21 @@ class Interrupted(BaseException):
 
 
 class ServingCatalogueTests(NativeCase):
+    def test_component_completeness_uses_only_selected_lineage_members(self):
+        class SelectedEntries(dict):
+            def keys(self):
+                raise AssertionError("enumerated the complete lineage index for one serving component")
+
+        self.add_symbol("OTHER")
+        self.bootstrap()
+        self.publish_change(lambda receipt, _: receipt["evidence"].update(warnings=["changed"]))
+        index = lineage.read_index(self.root)
+        index["symbols"] = SelectedEntries(index["symbols"])
+        with patch.object(lineage, "read_index", return_value=index):
+            result = maintain(self.store, symbols={"TEST"})
+        self.assertTrue(result["complete"], result)
+        self.assertEqual(1, result["evaluated_groups"])
+
     def test_scoped_recovery_preserves_global_incompleteness_and_unrelated_work(self):
         from libs.alpaca_lineage_build.context import OperationContext
 

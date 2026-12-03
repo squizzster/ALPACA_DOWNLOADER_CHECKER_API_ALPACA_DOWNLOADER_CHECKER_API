@@ -101,7 +101,19 @@ class DatedIdentityRefinementPipelineTests(TestCase):
         self.exercise()
 
     def test_append_before_first_serving_keeps_original_donors(self):
-        self.exercise(append=True)
+        self.exercise(append_through="2024-01-11")
+
+    def test_month_rollover_with_a_legacy_closed_boundary_carries_original_donors_to_serving(self):
+        produce = transform.produce
+
+        def legacy_closed_handoff(document, generation, **options):
+            handoff = produce(document, generation, **options)
+            if document["boundary"] == "alpaca_lineage_completed_years":
+                del handoff["observation_choices_version"], handoff["observation_choices"]
+            return handoff
+
+        with patch.object(transform, "produce", side_effect=legacy_closed_handoff):
+            self.exercise(append_through="2024-02-02", interrupt_append=True)
 
     def test_publication_interruption_keeps_completed_refinement(self):
         self.exercise(interruption=True)
@@ -112,7 +124,7 @@ class DatedIdentityRefinementPipelineTests(TestCase):
     def test_newly_allocated_peer_scope_survives_publication_interruption(self):
         self.exercise(peer=True, interruption=True)
 
-    def exercise(self, *, append=False, interruption=False, peer=False):
+    def exercise(self, *, append_through=None, interrupt_append=False, interruption=False, peer=False):
         with tempfile.TemporaryDirectory() as temporary, ExitStack() as scope:
             store = Path(temporary) / "store"
             scope.enter_context(
@@ -410,12 +422,15 @@ class DatedIdentityRefinementPipelineTests(TestCase):
                             self.assertEqual("222222222", segment["canonical_security"]["cusip"])
                             self.assertEqual("CURRENT", segment["historical_symbol"])
                         self.assertEqual("selected", segment["observation_selection"])
-            if append:
+            added_sessions = set()
+            if append_through:
+                latest_bars = informative_bars("2024-01-02", append_through)
+                added_sessions = {row["t"][:10] for row in latest_bars[len(prices) :]}
                 download_pricing(
                     store,
                     "CURRENT",
-                    "2024-01-11",
-                    client=FakeClient(informative_bars("2024-01-02", "2024-01-11")),
+                    append_through,
+                    client=FakeClient(latest_bars),
                 )
                 choose = observations._select_new_observations
 
@@ -426,8 +441,30 @@ class DatedIdentityRefinementPipelineTests(TestCase):
                     return choose(inputs, reports, **kwargs)
 
                 with patch.object(observations, "_select_new_observations", side_effect=suffix_only):
-                    appended = repair()
-                self.assertEqual(0, appended["failed"], appended)
+                    if interrupt_append:
+                        with patch.object(
+                            storage, "finish_publication", side_effect=RuntimeError("interrupted")
+                        ):
+                            interrupted = repair()
+                        self.assertEqual(1, interrupted["failed"], interrupted)
+                        with (
+                            patch.object(
+                                membership_transfer, "carry_prefix", side_effect=AssertionError("donor replay")
+                            ),
+                            patch.object(
+                                transform, "make_publication", side_effect=AssertionError("publication replay")
+                            ),
+                            patch.object(
+                                storage, "read_boundaries", side_effect=AssertionError("assignment reread")
+                            ),
+                            patch.object(
+                                pipeline, "load_pricing", side_effect=AssertionError("prices reopened")
+                            ),
+                        ):
+                            self.assertTrue(storage.recover(store, root))
+                    else:
+                        appended = repair()
+                        self.assertEqual(0, appended["failed"], appended)
                 final = storage.read_receipt(root, "CURRENT", storage.read_index(root))
                 self.assertEqual(
                     transfer["previous_receipt_generation"],
@@ -436,11 +473,15 @@ class DatedIdentityRefinementPipelineTests(TestCase):
                 self.assertEqual(
                     prior["source_sha256"], final["membership_only_rebind"]["previous_pricing_generation"]
                 )
+                if final["anchor_month"] != current["anchor_month"]:
+                    self.assertEqual(
+                        [{**run, "boundary": "current_year"} for run in transfer["runs"]],
+                        final["membership_only_rebind"]["runs"],
+                    )
             check = policy._bar_reasons
 
             def fresh_only(bar, adjustment):
-                self.assertTrue(append, "accepted numerical outcome repeated")
-                self.assertEqual("2024-01-10", bar["session"])
+                self.assertIn(bar["session"], added_sessions, "accepted numerical outcome repeated")
                 return check(bar, adjustment)
 
             with (
@@ -449,13 +490,12 @@ class DatedIdentityRefinementPipelineTests(TestCase):
             ):
                 served = maintain(store)
             self.assertTrue(served["complete"], served)
-            self.assertEqual(8 if append else 0, served["checked_bars"])
+            self.assertEqual(len(ADJUSTMENTS) * len(added_sessions), served["checked_bars"])
             library = DataLibrary(store=store)
             securities = library.list_securities()
             self.assertEqual(1, len(securities))
             expected = ["OLD", "OLD", "CURRENT", "CURRENT", "CURRENT", "CURRENT"]
-            if append:
-                expected.append("CURRENT")
+            expected.extend(["CURRENT"] * len(added_sessions))
             for adjustment in ADJUSTMENTS:
                 history = library.get_history(securities[0].public_id, adjustment)
                 self.assertEqual(len(expected), len(history.bars))

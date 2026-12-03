@@ -173,7 +173,7 @@ def export_recovery(store, encode):
     selected = recovery_handoffs._selected.get()
     if selected is None or selected[0] != Path(store).absolute():
         raise LineageError("recovery handoff requires the active owning operation")
-    return {"store": str(selected[0]), "values": encode(selected[1])}
+    return {"store": str(selected[0]), "values": encode(recovery_handoffs.export_values(selected[1]))}
 
 
 def restore_recovery(store, document, decode):
@@ -188,7 +188,7 @@ def restore_recovery(store, document, decode):
     values = decode(document["values"])
     if not isinstance(values, dict):
         raise LineageError("invalid recovery handoff values")
-    selected[1].update(values)
+    recovery_handoffs.restore_values(selected[1], values)
 
 
 def export_serving_context(context, encode):

@@ -890,7 +890,7 @@ def dispatch(args):
         pricing, identity = clients()
         selected = symbols(args)
         if operation == "check":
-            from libs.alpaca_lineage_build.comparison_routes import dated_routes
+            from libs.alpaca_lineage_build.comparison_routes import dated_routes, selected_route_source
             from libs.alpaca_pricing_download.check_summary import assert_current, read_snapshot
             from libs.alpaca_pricing_download.live_check import verify
 
@@ -909,7 +909,11 @@ def dispatch(args):
                 pricing._get,
                 batch_size=args.batch_size,
                 progress=count_callback(reporter, "pricing_check", "symbols"),
-                dated_routes=dated_routes(policy.index, snapshot["entries"]),
+                dated_routes=dated_routes(
+                    policy.index,
+                    snapshot["entries"],
+                    select_source=selected_route_source(args.store, work=policy.work),
+                ),
             )
             assert_current(args.store, snapshot["token"])
             return result

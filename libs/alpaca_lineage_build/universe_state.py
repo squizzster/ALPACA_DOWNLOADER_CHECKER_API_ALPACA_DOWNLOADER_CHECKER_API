@@ -27,6 +27,10 @@ def _read_work(value):
     from libs.alpaca_pricing_download.correction import validate_durable_observations
 
     item = json.loads(value)
+    if "covered_history" in item:
+        from .covered_history import validate
+
+        validate(item["covered_history"])
     if "dependency_suffixes" in item:
         from .dependency_suffixes import validate_dependency_suffixes
 
@@ -357,6 +361,9 @@ def put_work_group(store, work):
         for symbol, item in work.items():
             row = connection.execute("SELECT body FROM work WHERE symbol=?", (symbol,)).fetchone()
             accepted[symbol] = {**(json.loads(row[0]) if row else {}), **item}
+            saved = accepted[symbol].get("covered_history")
+            if saved and saved["obligation_id"] != accepted[symbol].get("obligation_id"):
+                accepted[symbol].pop("covered_history")
             connection.execute(
                 "INSERT OR REPLACE INTO work VALUES (?, ?)", (symbol, json.dumps(accepted[symbol]))
             )
@@ -379,6 +386,20 @@ def accept_dependency_suffixes(store, updates, *, batch=None):
         ).rowcount
         if changed != 1:
             raise LineageError(f"{owner}: dependency suffix selection belongs to superseded work")
+
+
+def accept_covered_history(store, approvals):
+    """Checkpoint completed comparisons before handing stale sources to lineage."""
+    with outcome_batch(store) as batch:
+        connection = batch.require_active(store)
+        for symbol, (obligation, saved) in approvals.items():
+            changed = connection.execute(
+                "UPDATE work SET body=json_set(body,'$.covered_history',json(?)) WHERE symbol=? "
+                "AND json_extract(body,'$.obligation_id')=? AND json_extract(body,'$.status')!='complete'",
+                (json.dumps(saved), symbol, obligation),
+            ).rowcount
+            if changed != 1:
+                raise LineageError(f"{symbol}: covered history approval belongs to superseded work")
 
 
 def accept_retired_uuid(store, symbol, obligation_id, observation):
@@ -540,6 +561,7 @@ def record_outcome(store, symbol, *, status, outcome, attempts=0, batch=None, ex
         finished_at_utc=now_utc(),
     )
     if status == "complete":
+        value.pop("covered_history", None)
         value.pop("retired_uuid_observation", None)
         released = value.pop("dependency_suffixes", {})
         batch.completed.add(symbol)

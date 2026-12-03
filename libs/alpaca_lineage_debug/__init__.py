@@ -23,6 +23,11 @@ def accept_report(value, operation, *, allow_previous=False):
     binding = implementation_binding()
     bindings = [binding]
     current = tuple(binding[name] for name in ("debug", "policy_lab", "correlation_runtime", "lineage_runtime"))
+    if (allow_previous or operation == "coverage") and current == (29, 29, 116, 140):
+        # Membership-transfer publication leaves completed diagnostic decisions intact.
+        binding = {**binding, "lineage_runtime": 139}
+        bindings.append(binding)
+        current = (29, 29, 116, 139)
     if (allow_previous or operation == "coverage") and current == (29, 29, 116, 139):
         # The dated market-label producer changed only production assignment
         # publication. Completed diagnostic comparisons retain their own

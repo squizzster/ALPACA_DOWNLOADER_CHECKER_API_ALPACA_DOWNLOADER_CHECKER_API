@@ -568,7 +568,8 @@ def maintain(
                             else group
                             for key, group in prior_groups.items()
                         }
-                    for symbol in sorted(component & entries.keys()):
+                    component_entries = {symbol for symbol in component if symbol in entries}
+                    for symbol in sorted(component_entries):
                         if symbol in covered:
                             continue
                         if "group_members" not in entries[symbol]:
@@ -610,7 +611,7 @@ def maintain(
                             )
                         covered.update(group.references["lineage"])
                         result["evaluated_groups"] += 1
-                    if component & entries.keys() - covered:
+                    if component_entries - covered:
                         raise CatalogueError("selected catalogue component is incomplete")
                     if replaced or groups:
                         controls["state"] = storage.commit(

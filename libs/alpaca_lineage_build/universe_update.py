@@ -705,7 +705,7 @@ def histories_locked(
             from_dates={s: work[s].get("pricing_start") for s in symbols},
             context=context.pricing(),
             missing_route=acquisition_route,
-            dated_route=dated_route_selector(acquisition_index),
+            dated_route=dated_route_selector(acquisition_index, work=work),
             lineage_generations=acquisition_lineage_generations,
             group_keys=pricing_group_keys(acquisition_index, symbols),
             continued_correction_advance=policy.continued_correction_advance,
