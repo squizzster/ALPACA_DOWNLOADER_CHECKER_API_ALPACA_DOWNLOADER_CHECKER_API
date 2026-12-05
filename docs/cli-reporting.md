@@ -21,7 +21,10 @@ inability to finish the attempt retain their error paths.
 
 Each unfinished item at completion records `completion` in the report and durable outcome. The acknowledgement
 selection supplies required/published date bounds, obligation/correction IDs, published/approved pricing
-generations and group labels awaiting a lineage check. Null means unobserved.
+generations and group labels awaiting a lineage check. When a known member prevents the shared publication,
+`completion.blocked_group_symbols` names the members carrying that restriction. Each maintenance stage reports
+individual incomplete history comparisons under `check.failures`, alongside the counts of completed peers.
+A null value means that the corresponding observation was unavailable.
 
 Offline, read-only `status` lists blockers and reconstruction commands for missing/incomplete boundaries.
 `ready_for_update` requires all boundaries. `processing_complete` additionally requires no outstanding local

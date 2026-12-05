@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
 from libs.common.debug_trace import event
+from libs.common.us_equity_market_session_calendar import next_market_session_after
 
 from .contract import ADJUSTMENTS, COLUMNS, NEW_YORK, SUPPORTED_VERSIONS, VERSION, DownloadError, timestamp
 
@@ -52,15 +53,21 @@ def comparison_rows(first, tail):
     return tuple(tail) if timestamp(first[0]) == timestamp(tail[0][0]) else (first, *tail)
 
 
-def session_window(row, *, cutoff=None):
-    day = timestamp(row[0]).astimezone(NEW_YORK).date()
-    start = datetime.combine(day, datetime.min.time(), tzinfo=NEW_YORK)
-    end = (start + timedelta(days=1)).astimezone(timezone.utc)
+def _session_range(first, last, cutoff):
+    start = datetime.combine(first, datetime.min.time(), tzinfo=NEW_YORK)
+    end = datetime.combine(last + timedelta(days=1), datetime.min.time(), tzinfo=NEW_YORK).astimezone(
+        timezone.utc
+    )
     return start.astimezone(timezone.utc), min(end, cutoff) if cutoff else end
 
 
+def session_window(row, *, cutoff=None):
+    day = timestamp(row[0]).astimezone(NEW_YORK).date()
+    return _session_range(day, day, cutoff)
+
+
 def history_windows(endpoints, *, cutoff=None):
-    """At most two disjoint windows: first session and the complete stored tail."""
+    """Request the first session and consecutive runs of selected tail sessions."""
     history_check_endpoints(endpoints)
     tail = getattr(endpoints, "tail_all", None)
     if tail is None:
@@ -68,23 +75,21 @@ def history_windows(endpoints, *, cutoff=None):
     if not tail:
         return ()
 
-    def beginning(row):
-        return session_window(row, cutoff=cutoff)[0]
-
-    def ending(row):
-        return session_window(row, cutoff=cutoff)[1]
-
-    first = endpoints["all"][0]
-    if len(tail) > 1 and timestamp(first[0]) == timestamp(tail[0][0]):
-        # Keep the first observation separate even in short histories. Sparse
-        # sources can have years between their first and second row; merging
-        # those windows would request unselected intervening history. Overlap
-        # is removed from the tail request, not compared a second time.
-        tail = tail[1:]
-    ranges = [(beginning(tail[0]), ending(tail[-1]))]
-    if timestamp(first[0]) < timestamp(tail[0][0]):
-        ranges.insert(0, (beginning(first), ending(first)))
-    return tuple((start.astimezone(timezone.utc), min(end, cutoff) if cutoff else end) for start, end in ranges)
+    days = iter(
+        dict.fromkeys(timestamp(row[0]).astimezone(NEW_YORK).date() for row in (endpoints["all"][0], *tail))
+    )
+    first = next(days)
+    ranges = [_session_range(first, first, cutoff)]
+    start = next(days, None)
+    if start is not None:
+        last = start
+        for day in days:
+            if (day - last).days > 1 and next_market_session_after(last.isoformat()) != day.isoformat():
+                ranges.append(_session_range(start, last, cutoff))
+                start = day
+            last = day
+        ranges.append(_session_range(start, last, cutoff))
+    return tuple(ranges)
 
 
 def fetch_history(client, symbol, endpoints, asof, *, cutoff=None):

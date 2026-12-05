@@ -1,5 +1,6 @@
 """Single-worker dependency closure and the downloader/lineage handoff."""
 
+from contextlib import ExitStack
 from pathlib import Path
 
 from libs.alpaca_pricing_download.acquire import MeasuredRequests, acquire_selected
@@ -17,7 +18,7 @@ from libs.alpaca_pricing_download.update_checks import (
 from libs.common.debug_trace import event, traced
 
 from . import group_engine as _group_engine
-from . import storage
+from . import mapping_advances, storage
 from .acquisition import unavailable_pricing
 from .comparison_routes import dated_route_selector, route_selector
 from .context import accept_context
@@ -40,10 +41,10 @@ from .metadata import (
 from .migration import can_promote_observation_decision
 from .observations import select_observations
 from .pricing import load_pricing
-from .selection import DependencyGraph
+from .selection import DependencyGraph, incomplete_history_group, published_group
 from .source_work import prepare_group_evidence_and_source_work
 from .transform import correlate
-from .work_contract import auxiliary_work, correction_advance_target
+from .work_contract import WorkDeferred, auxiliary_work, correction_advance_target
 
 
 def _group_services():
@@ -322,6 +323,7 @@ def _select_dependency_suffixes(
             else None
         ),
         continued_correction_advance=work_policy.continued_correction_advance if work_policy else None,
+        continued_mapping_advance=work_policy.continued_mapping_advance if work_policy else None,
         missing_route=route_selector(Path(store) / "end_of_day/lineage", index),
         dated_route=dated_route_selector(index, work=work_policy.work if work_policy else None),
         lineage_generations={
@@ -343,8 +345,13 @@ def _select_dependency_suffixes(
     if work_policy is not None:
         work_policy.record_results(value, stage="dependency_acquisition")
         work_policy.accept_continued_advances(value["results"])
+    metrics = {}
+    for name, count in value["requests"].items():
+        for key, total in count.items() if isinstance(count, dict) else ((name, count),):
+            metrics[key] = metrics.get(key, 0) + total
     return {
         **value,
+        "requests": metrics,
         "requested": len(groups),
         "succeeded": len(groups) - value["failed"],
         "skipped": sum(item.get("status") == "not_selected" for item in value["results"]),
@@ -408,15 +415,16 @@ def _catch_up_published_dependencies(
                 prefix_required = True
                 continue
             covered = source["latest_request"]["end_exclusive"][:10]
-            correction_target = (
+            advance_target = (
                 correction_advance_target(work_policy.work.get(symbol, {}))
+                or mapping_advances.target(work_policy.work.get(symbol, {}))
                 if can_request and work_policy
                 else None
             )
-            if correction_target and covered < correction_target <= (end_date or end):
+            if advance_target and covered < advance_target <= (end_date or end):
                 # This source owes its own pricing coverage, independent of the
                 # group. Its completed empty selection feeds the append publisher.
-                targets.setdefault(correction_target, []).append(symbol)
+                targets.setdefault(advance_target, []).append(symbol)
                 continue
             if covered < end:
                 suffix_selected = True
@@ -472,11 +480,7 @@ def _catch_up_published_dependencies(
                 if item.get("status") != "not_selected" and "source_sha256" in item and "request" in item
             )
         for key, count in value["requests"].items():
-            if isinstance(count, dict):
-                for metric, total in count.items():
-                    result["requests"][metric] = result["requests"].get(metric, 0) + total
-            else:
-                result["requests"][key] = result["requests"].get(key, 0) + count
+            result["requests"][key] = result["requests"].get(key, 0) + count
         result["requested"] += len(allowed)
         result["failed"] += value["failed"]
     result["succeeded"] = result["requested"] - result["failed"]
@@ -583,6 +587,7 @@ def process_group(
     retained_rebuild=False,
     retained_recovery=None,
     pending_checks=None,
+    restricted_history=(),
 ):
     """Compatibility entrypoint for the complete-group engine."""
     return _group_engine.process_group(
@@ -607,6 +612,7 @@ def process_group(
         retained_rebuild=retained_rebuild,
         retained_recovery=retained_recovery,
         pending_checks=pending_checks,
+        restricted_history=restricted_history,
         services=_group_services(),
     )
 
@@ -696,6 +702,7 @@ def run_lineage(
     retained_rebuild=False,
     retained_recovery=None,
     acknowledge_published_dependencies=False,
+    restricted_history=(),
 ):
     if retained_recovery is not None and (
         not retained_rebuild
@@ -716,7 +723,8 @@ def run_lineage(
         pricing_client = MeasuredRequests(pricing_client, pricing_metrics)
     store = Path(store).absolute()
     results, processed = [], set()
-    with storage.writer_lock(store, accepted_store=context.accept_store()) as root:
+    restricted_history = set(restricted_history)
+    with storage.writer_lock(store, accepted_store=context.accept_store()) as root, ExitStack() as cleanup:
         recovered = context.recover_lineage(root)
         context.accept_correlation_policy()
         with storage.publication_lock(root):
@@ -806,6 +814,12 @@ def run_lineage(
             progress("lineage_selection", {"symbols": len(selected), "groups": groups})
         if evidence_client is None:
             evidence_client = EvidenceClient(identity_client)
+        if restricted_history:
+            # A newly returned action may name a restricted source before the
+            # complete-group engine has received the expanded membership.
+            previous = evidence_client.restricted_identifiers
+            evidence_client.restricted_identifiers = previous.union(restricted_history)
+            cleanup.callback(setattr, evidence_client, "restricted_identifiers", previous)
         if work_policy is not None:
             evidence_client.work_policy = work_policy
             for label in selected:
@@ -855,8 +869,24 @@ def run_lineage(
 
         def process_selected(labels, planned):
             nonlocal stop
+            if restricted_history:
+                # The index may have changed since the incoming pricing handoff.
+                # Consult only the restricted sources' published memberships.
+                unavailable = set()
+                selected_labels = set(labels)
+                for source in restricted_history:
+                    if source in unavailable:
+                        continue
+                    group = published_group(index, source)
+                    unavailable.update(group)
+                    if affected := group.intersection(selected_labels):
+                        results.append(incomplete_history_group(min(affected), group, restricted_history))
+                restricted_history.update(unavailable)
+                evidence_client.restricted_identifiers.update(unavailable)
             for cohort in _cohorts(labels, graph):
-                cohort = [label for label in cohort if label not in processed]
+                cohort = [
+                    label for label in cohort if label not in processed and label not in restricted_history
+                ]
                 if not cohort:
                     continue
                 numerical_seen, numerical_failed = set(), set()
@@ -981,7 +1011,7 @@ def run_lineage(
                 for label in cohort:
                     try:
                         symbol = symbol_label(label)
-                        if symbol in processed:
+                        if symbol in processed or symbol in restricted_history:
                             continue
                         result = process_group(
                             store,
@@ -1005,6 +1035,7 @@ def run_lineage(
                             retained_rebuild=retained_rebuild,
                             retained_recovery=recovery_groups.get(symbol),
                             pending_checks=checks["checks"],
+                            restricted_history=restricted_history,
                         )
                         processed.update(result["processed"])
                         processed.update(result.get("unavailable_pricing", ()))
@@ -1016,13 +1047,21 @@ def run_lineage(
                         )
                         if work_policy is not None:
                             work_policy.fail(affected, error, stage="lineage")
-                        result = {
-                            "affected": affected,
-                            "symbol": label,
-                            "status": "failed",
-                            "error": str(error),
-                            "outcome": failure_outcome(error),
-                        }
+                        denied = restricted_history.intersection(getattr(error, "request_identifiers", ()))
+                        if denied and isinstance(error, WorkDeferred):
+                            group = graph.closure(denied.union(affected))
+                            result = incomplete_history_group(label, group, restricted_history)
+                        else:
+                            result = {
+                                "affected": affected,
+                                "symbol": label,
+                                "status": "failed",
+                                "error": str(error),
+                                "outcome": failure_outcome(error),
+                            }
+                    if result.get("blocked_group_symbols"):
+                        restricted_history.update(result["affected"])
+                        evidence_client.restricted_identifiers.update(result["affected"])
                     results.append(result)
                     if progress:
                         progress(

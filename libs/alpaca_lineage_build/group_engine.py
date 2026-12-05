@@ -57,7 +57,7 @@ from .resume import (
     requires_lineage,
     source_reuse,
 )
-from .selection import DependencyGraph
+from .selection import DependencyGraph, incomplete_history_group
 from .source_work import execute_source_work, retain_split_suffix, retained_ownership_report
 from .transform import make_publication, retained_decision_report
 from .work_contract import acquisition_fingerprint, auxiliary_work, pricing_target
@@ -642,6 +642,7 @@ def process_group(
     retained_rebuild=False,
     retained_recovery=None,
     pending_checks=None,
+    restricted_history=(),
     services,
 ):
     context = accept_context(store, context, work_policy)
@@ -702,12 +703,41 @@ def process_group(
         }
 
     unavailable = {}
+
+    def select_suffix(symbol, source, generation, group_end):
+        covered = source["latest_request"]["end_exclusive"][:10]
+        item = work_policy.work.get(symbol, {}) if work_policy else {}
+        independent_end = pricing_target(item) if item.get("invalidate_pricing") else None
+        mapped = (
+            independent_end
+            and covered < independent_end
+            and (not end_date or independent_end <= end_date)
+            and work_policy.owes_mapping_advance(symbol, source, generation, independent_end)
+        )
+        target = independent_end if mapped else group_end
+        if covered >= target:
+            return None
+        reason = "selection_unavailable"
+        if mapped:
+            reason = "required_mapping_coverage"
+        elif (symbol, generation, target) in empty_suffixes:
+            reason = "completed_empty_suffix"
+        required = reason != "completed_empty_suffix"
+        services.event(
+            "dependency_suffix_selection", symbol=symbol, required=required, reason=reason, end_exclusive=target
+        )
+        return target if required else None
+
     for _ in range(MAX_CLOSURE + MAX_ACQUISITION_WAVES + 1):
         required = None
         source_work_requested = False
         if work_policy is not None:
             work_policy.current_group = set(group)
             work_policy.check(group)
+        elif restricted_history and not group.isdisjoint(restricted_history):
+            # New metadata can join a previously independent seed to a failed
+            # source. Hold that group before taking any newly selected lock.
+            return incomplete_history_group(seed, group, restricted_history)
         with storage.pricing_locks(store, group, known=index["symbols"]) as locked:
             checks = services.read_checks(store, locked)
             sources = services.current_sources(store, locked, known=index["symbols"])
@@ -1394,18 +1424,11 @@ def process_group(
                     for symbol, source in () if retained_rebuild or accepted_range else sources.items():
                         if source.get("history_start", HISTORY_START)[:10] > start:
                             required.setdefault(symbol, {"from": start, "end_exclusive": end})
-                        elif source["latest_request"]["end_exclusive"][:10] < end:
-                            accepted_empty = (symbol, selected[symbol], end) in empty_suffixes
-                            services.event(
-                                "dependency_suffix_selection",
-                                symbol=symbol,
-                                required=not accepted_empty,
-                                reason="completed_empty_suffix" if accepted_empty else "selection_unavailable",
-                                end_exclusive=end,
-                            )
-                            if not accepted_empty and symbol not in required:
-                                required[symbol] = {"from": start, "end_exclusive": end}
-                                unassessed_suffixes.add(symbol)
+                        elif symbol not in required and (
+                            due := select_suffix(symbol, source, selected[symbol], end)
+                        ):
+                            required[symbol] = {"from": start, "end_exclusive": due}
+                            unassessed_suffixes.add(symbol)
                     if required:
                         # Metadata closure selected acquisition, never historical
                         # payload assembly, before releasing the owning locks.
@@ -1881,18 +1904,11 @@ def process_group(
                     for symbol, source in () if retained_rebuild else sources.items():
                         if source.get("history_start", HISTORY_START)[:10] > start:
                             required.setdefault(symbol, {"from": start, "end_exclusive": end})
-                        elif source["latest_request"]["end_exclusive"][:10] < end:
-                            accepted_empty = (symbol, selected[symbol], end) in empty_suffixes
-                            services.event(
-                                "dependency_suffix_selection",
-                                symbol=symbol,
-                                required=not accepted_empty,
-                                reason="completed_empty_suffix" if accepted_empty else "selection_unavailable",
-                                end_exclusive=end,
-                            )
-                            if not accepted_empty and symbol not in required:
-                                required[symbol] = {"from": start, "end_exclusive": end}
-                                unassessed_suffixes.add(symbol)
+                        elif symbol not in required and (
+                            due := select_suffix(symbol, source, selected[symbol], end)
+                        ):
+                            required[symbol] = {"from": start, "end_exclusive": due}
+                            unassessed_suffixes.add(symbol)
                     if not required:
                         check_unavailable_pricing(store, unavailable, locked, sources=sources)
                         membership_deltas = (
@@ -2375,22 +2391,28 @@ def process_group(
                 if acquisition_waves >= MAX_ACQUISITION_WAVES:
                     raise LineageError("pricing dependencies did not settle within three acquisition waves")
                 acquisition_waves += 1
-                value = services.select_dependency_suffixes(
-                    store,
-                    {symbol: group for symbol in sorted(unassessed_suffixes)},
-                    end,
-                    index=index,
-                    client=pricing_client,
-                    context=context,
-                    progress=progress,
-                    work_policy=work_policy,
-                    empty_suffixes=empty_suffixes,
-                )
-                if on_dependency_suffixes is not None:
-                    on_dependency_suffixes(value)
-                if value["failed"]:
-                    failed = next(item for item in value["results"] if item["status"] in {"failed", "blocked"})
-                    return {**failed, "status": "failed", "processed": []}
+                targets = {}
+                for symbol in sorted(unassessed_suffixes):
+                    targets.setdefault(required[symbol]["end_exclusive"], {})[symbol] = group
+                for target, members in targets.items():
+                    value = services.select_dependency_suffixes(
+                        store,
+                        members,
+                        target,
+                        index=index,
+                        client=pricing_client,
+                        context=context,
+                        progress=progress,
+                        work_policy=work_policy,
+                        empty_suffixes=empty_suffixes,
+                    )
+                    if on_dependency_suffixes is not None:
+                        on_dependency_suffixes(value)
+                    if value["failed"]:
+                        failed = next(
+                            item for item in value["results"] if item["status"] in {"failed", "blocked"}
+                        )
+                        return {**failed, "status": "failed", "processed": []}
                 continue  # Rebind selected sources and remaining group requirements under their locks.
             if work_policy is not None:
                 # Retained suffix selection belongs to pricing. Being offline

@@ -94,6 +94,7 @@ def acquire_selected(
     lineage_generations=None,
     group_keys=None,
     continued_correction_advance=None,
+    continued_mapping_advance=None,
 ):
     """Only selected labels open manifests; completed requests win over acknowledgements."""
     # First/latest all is the sole retained-history acceptance boundary, including
@@ -113,6 +114,7 @@ def acquire_selected(
     append_sources = {}
     endpoint_selections = {}
     corrected_appends, observed_empty = {}, set()
+    mapping_appends = set()
 
     def select_endpoints(root, symbol, source):
         accepted = context.endpoint_selections.get(symbol)
@@ -231,11 +233,29 @@ def acquire_selected(
             retained_mapping = (
                 source is not None and not extending and (symbol not in invalidate or accepted_evidence)
             )
-            continuation = (
-                continued_correction_advance(root, source, selected_generations[symbol], end.date().isoformat())
-                if retained_mapping and symbol not in invalidate and continued_correction_advance
+            continuation = None
+            mapping_advance = (
+                continued_mapping_advance(root, source, selected_generations[symbol], end.date().isoformat())
+                if retained_mapping and continued_mapping_advance
                 else None
             )
+            if mapping_advance is not None:
+                if mapping_advance.selection is not None:
+                    context.endpoint_selections[symbol] = mapping_advance.selection
+                mapping_appends.add(symbol)
+                if not mapping_advance.observed_empty:
+                    append_sources[symbol] = source
+                    continue
+                continuation = "completed_empty_suffix"
+            elif (
+                source is not None
+                and not extending
+                and symbol not in invalidate
+                and continued_correction_advance
+            ):
+                continuation = continued_correction_advance(
+                    root, source, selected_generations[symbol], end.date().isoformat()
+                )
             if select_append_work and retained_mapping and not continuation:
                 # The suffix producer selects whether retained history is needed.
                 # Keep validators closed until it returns nonempty or fails.
@@ -278,7 +298,7 @@ def acquire_selected(
         for (symbol, generation, start, stop, asof), state in context.suffix_acquisitions.items()
         if selected_generations.get(symbol) == generation
     }
-    if select_append_work and append_sources:
+    if append_sources:
         if not callable(getattr(client, "execute_plan", None)):
             raise DownloadError("append work selection requires planned pricing execution")
         selection_needs = [
@@ -367,6 +387,14 @@ def acquire_selected(
                     }
                 )
                 continue
+            if state.symbol in mapping_appends:
+                symbol = state.symbol
+                root = regular_path(store, f"end_of_day/pricing/{symbol}")
+                source, endpoints = select_endpoints(root, symbol, append_sources[symbol])
+                corrected_appends[symbol] = append.SelectedAppendEntry(source, endpoints)
+                if symbol in empty_results:
+                    observed_empty.add(symbol)
+                continue
             if state.symbol not in empty_results:
                 selected_work.add(state.symbol)
                 event(
@@ -386,8 +414,10 @@ def acquire_selected(
                 end_exclusive=state.end.isoformat(),
             )
         metrics["append_work_candidates"] = len(append_sources)
-        metrics["append_work_selected"] = len(selected_work)
-        metrics["append_work_skipped"] = len(empty_results)
+        metrics["append_work_selected"] = len(selected_work) + len(
+            mapping_appends & corrected_appends.keys() & append_sources.keys()
+        )
+        metrics["append_work_skipped"] = len(empty_results.keys() - mapping_appends)
         if on_append_work_selected is not None:
             on_append_work_selected(selected_work)
         for symbol, source in append_sources.items():
@@ -486,7 +516,8 @@ def acquire_selected(
             result = append.publish_observed_empty_append(
                 store, corrected_appends[symbol], end, selected_generations[symbol], endpoint_selections[symbol]
             )
-            results.append({**result, "continued_correction_advance": True})
+            marker = "continued_mapping_advance" if symbol in mapping_appends else "continued_correction_advance"
+            results.append({**result, marker: True})
         except (RuntimeError, OSError, ValueError) as error:
             results.append({"symbol": symbol, "status": "failed", "outcome": failure_outcome(error)})
     pending_appends = [*empty, *(item for name, item in corrected_appends.items() if name not in observed_empty)]
@@ -508,7 +539,12 @@ def acquire_selected(
             if item.get("outcome", {}).get("outcome") == "access_denied":
                 item["status"] = "blocked"
             if item["symbol"] in corrected_appends and item.get("source_sha256"):
-                item["continued_correction_advance"] = True
+                marker = (
+                    "continued_mapping_advance"
+                    if item["symbol"] in mapping_appends
+                    else "continued_correction_advance"
+                )
+                item[marker] = True
             results.append(item)
         metrics["approved_coverage_append" if corrected_appends else "empty_coverage_append"] = extended[
             "requests"

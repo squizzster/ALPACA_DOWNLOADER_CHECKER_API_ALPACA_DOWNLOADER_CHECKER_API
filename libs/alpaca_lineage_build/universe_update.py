@@ -709,6 +709,8 @@ def histories_locked(
             lineage_generations=acquisition_lineage_generations,
             group_keys=pricing_group_keys(acquisition_index, symbols),
             continued_correction_advance=policy.continued_correction_advance,
+            continued_mapping_advance=policy.continued_mapping_advance,
+            on_empty_suffixes=policy.accept_independent_empty_suffixes,
         )
         pricing["results"].extend(value["results"])
         pricing["requests"][target] = value["requests"]
@@ -839,7 +841,7 @@ def histories_locked(
         s
         for s, item in policy.work.items()
         if item.get("required_history_check")
-        and s in policy.history_approved
+        and policy.approved_history_generation(s, index["symbols"].get(s, {})) is not None
         and policy.allowed({s})
         and not completed[s]
     ]

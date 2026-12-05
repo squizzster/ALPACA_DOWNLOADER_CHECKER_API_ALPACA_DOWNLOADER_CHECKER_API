@@ -5,6 +5,7 @@ import tempfile
 import unittest
 import urllib.error
 from contextlib import redirect_stdout
+from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
@@ -12,7 +13,9 @@ from unittest.mock import patch
 from test_alpaca_pricing_download import single_session_request
 
 from libs.alpaca_pricing_download import live_check
-from libs.alpaca_pricing_download.contract import FIELDS
+from libs.alpaca_pricing_download.contract import FIELDS, timestamp
+from libs.alpaca_pricing_download.endpoints import Endpoints, fetch_history
+from libs.alpaca_pricing_download.http import BarsClient
 from libs.common.debug_trace import DebugTrace
 
 
@@ -57,6 +60,57 @@ def snapshot(*entries):
 
 
 class LiveCheckTests(unittest.TestCase):
+    def test_daily_and_retained_comparisons_request_only_selected_session_runs(self):
+        instants = (
+            "2018-01-03T05:00:00Z",
+            "2018-03-09T05:00:00Z",
+            "2018-03-12T04:00:00Z",
+            "2018-03-14T04:00:00Z",
+            "2026-12-02T05:00:00Z",
+        )
+        observations = [bar(t=instant) for instant in instants]
+        tail = tuple(tuple(str(item[k]) for k in FIELDS) for item in observations)
+        expected = {
+            (timestamp(instants[0]), timestamp("2018-01-04T05:00:00Z")),
+            (timestamp(instants[1]), timestamp("2018-03-13T04:00:00Z")),
+            (timestamp(instants[3]), timestamp("2018-03-15T04:00:00Z")),
+            (timestamp(instants[4]), timestamp("2026-12-03T00:00:00Z")),
+        }
+        baseline = {
+            **entry("AAA", asof="2026-12-03"),
+            "first_all": tail[0],
+            "last_all": tail[-1],
+            "tail_all": tail,
+            "end_exclusive": "2026-12-03T00:00:00Z",
+        }
+        for caller in ("daily", "retained"):
+            with self.subTest(caller=caller):
+                observed = set()
+
+                def get_page(params):
+                    start = timestamp(params["start"])
+                    end = timestamp(params["end"]) + timedelta(microseconds=1)
+                    self.assertIn((start, end), expected)
+                    self.assertNotIn((start, end), observed)
+                    self.assertEqual(
+                        (params["symbols"], params["adjustment"], params["asof"]), ("AAA", "all", "2026-12-03")
+                    )
+                    observed.add((start, end))
+                    return {"bars": {"AAA": [b for b in observations if start <= timestamp(b["t"]) < end]}}
+
+                if caller == "daily":
+                    result = live_check.verify({"entries": [baseline], "sha256": "a" * 64}, get_page)
+                    self.assertEqual(result["matched"], ["AAA"])
+                else:
+                    client = BarsClient("test", "test")
+                    points = Endpoints({"all": (tail[0], tail[-1])}, tail_all=tail)
+                    with patch.object(client, "_get", side_effect=get_page):
+                        decision = fetch_history(
+                            client, "AAA", points, baseline["asof"], cutoff=timestamp(baseline["end_exclusive"])
+                        )
+                    self.assertTrue(decision.matched)
+                self.assertEqual(observed, expected)
+
     def test_debug_names_each_missing_endpoint_without_truncating_the_roster(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "trace.jsonl"

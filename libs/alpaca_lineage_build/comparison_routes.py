@@ -237,26 +237,114 @@ def historical_route(receipt, day, source_generation):
     return {"symbol": label, "asof": day, "owner": owner, "asset_id": asset_id}
 
 
+def _successor_scope(receipt, asof):
+    """Select an equivalent provider request for retained dates before a direct rename."""
+    request = receipt.get("pricing_request") or {}
+    source = receipt["symbol"]
+    start = (request.get("history_start") or request.get("start") or "")[:10]
+    end = (request.get("end_exclusive") or "")[:10]
+    if not start or not asof or request.get("symbol") != source or request.get("asof") != asof or asof > end:
+        return None
+    evidence = receipt.get("evidence", {})
+    changes = [event for event in evidence.get("symbol_changes", ()) if start <= event["process_date"] <= asof]
+    outgoing = [event for event in changes if event["old_symbol"] == source]
+    if len(outgoing) != 1:
+        return None
+    rename = outgoing[0]
+    successor, effective, cusip = rename["new_symbol"], rename["process_date"], rename.get("old_cusip")
+    labels = {source, successor}
+    if len(labels) != 2 or not successor or not cusip or rename.get("new_cusip") != cusip:
+        return None
+    for event in changes:
+        if event is rename:
+            continue
+        if event["process_date"] >= effective and labels.intersection(
+            (event["old_symbol"], event["new_symbol"])
+        ):
+            return None
+        if (event["old_symbol"] == successor and event.get("old_cusip") != cusip) or (
+            event["new_symbol"] == successor and event.get("new_cusip") != cusip
+        ):
+            return None
+    memberships = [
+        member
+        for member in receipt.get("identity_memberships", ())
+        if labels.intersection(member["member_tickers"])
+    ]
+    if len(memberships) != 1 or not labels.issubset(memberships[0]["member_tickers"]):
+        return None
+    membership = memberships[0]
+    # The CUSIP's canonical response names the successor. The two exact ticker
+    # responses must select that same UUID, even when the old spelling is still active.
+    required = {("symbol", source): labels, ("symbol", successor): {successor}, ("cusip", cusip): {successor}}
+    ids = {}
+    for lookup in evidence.get("asset_lookups", ()):
+        key = (lookup.get("lookup_kind"), lookup.get("lookup"))
+        if key not in required:
+            continue
+        asset = lookup.get("asset") or {}
+        if key in ids or lookup.get("found") is not True or asset.get("symbol") not in required[key]:
+            return None
+        ids[key] = asset.get("id")
+    if ids.keys() != required.keys() or len(set(ids.values())) != 1:
+        return None
+    asset_id = ids[("symbol", source)]
+    if (
+        not asset_id
+        or asset_id not in membership["member_alpaca_asset_ids"]
+        or not membership.get("security_id")
+    ):
+        return None
+    return (
+        start,
+        effective,
+        {"symbol": successor, "asof": asof, "owner": membership["security_id"], "asset_id": asset_id},
+    )
+
+
 def route_selector(root, index):
-    """Lend selected receipt facts lazily and at most once per source."""
+    """Lend selected receipt facts lazily and once per selected lineage generation."""
     from . import storage
 
     receipts = {}
+    successors = {}
 
-    def select(symbol, day, source_generation):
+    def select(symbol, day, source_generation, asof):
         indexed = index["symbols"].get(symbol)
         if (
-            indexed is None
+            not source_generation
+            or indexed is None
             or indexed.get("source_sha256") != source_generation
             or not isinstance(indexed.get("sha256"), str)
             or not indexed["sha256"]
         ):
             return None
-        if symbol not in receipts:
-            receipts[symbol] = storage.read_receipt(root, symbol, index)
-        route = historical_route(receipts[symbol], day, source_generation)
+        receipt_key = symbol, indexed["sha256"]
+        if receipt_key not in receipts:
+            receipts[receipt_key] = storage.read_receipt(root, symbol, index)
+        receipt = receipts[receipt_key]
+        if not receipt or receipt.get("source_sha256") != source_generation:
+            return None
+        key = receipt_key, asof
+        if key not in successors:
+            successors[key] = _successor_scope(receipt, asof)
+        scope = successors[key]
+        route = (
+            scope[2]
+            if scope is not None and scope[0] <= day < scope[1]
+            else historical_route(receipt, day, source_generation)
+        )
         if route is not None:
-            route["lineage_generation"] = indexed["sha256"]
-        return route
+            return {**route, "lineage_generation": indexed["sha256"]}
+        return None
 
     return select
+
+
+def missing_summary_route(root, index):
+    select = route_selector(root, index)
+
+    def missing(entry, day):
+        return select(entry["symbol"], day, entry.get("source_sha256"), entry["asof"])
+
+    return missing

@@ -244,9 +244,8 @@ class PricingValidatorTests(unittest.TestCase):
             side_effect=AssertionError("empty append payload read"),
         ):
             download_pricing(self.store, "GOOG", "2026-10-15", client=client)
-        self.assertEqual(len(client.calls), 4)
-        self.assertEqual([call[1] for call in client.calls[:2]], ["all", "all"])
-        self.assertTrue(all(call[2] == timestamp("2026-10-14T00:00:00Z") for call in client.calls[2:]))
+        self.assertEqual([call[1] for call in client.calls], ["all", "all", "all", "raw", "all"])
+        self.assertTrue(all(call[2] == timestamp("2026-10-14T00:00:00Z") for call in client.calls[3:]))
 
     def test_accepted_history_is_not_rechecked_after_append_acquisition(self):
         self.run_download()
@@ -263,7 +262,7 @@ class PricingValidatorTests(unittest.TestCase):
             result = download_pricing(self.store, "GOOG", "2026-10-15", client=client)
         self.assertFalse(result["restarted"])
         self.assertEqual(result["mode"], "update")
-        self.assertEqual(len(client.calls), 4)
+        self.assertEqual([call[1] for call in client.calls], ["all", "all", "all", "raw", "all"])
         self.assertEqual(read_pricing_views(self.store, "GOOG")["raw"][0][4], str(self.rows[0]["c"]))
         self.assert_validator()
 

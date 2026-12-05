@@ -68,6 +68,69 @@ def recover_selected_correction(root, source, generation, correction_id, *, comp
     }
 
 
+def _recover_missing_comparison(
+    client,
+    symbol,
+    endpoints,
+    live,
+    *,
+    asof,
+    cutoff,
+    source_generation,
+    lineage_generation,
+    missing_route,
+    metrics,
+    planned=(),
+):
+    """Compare the held rows and only the absent singleton sessions supplied by an accepted route."""
+    observed = {timestamp(row[0]).astimezone(NEW_YORK).date() for row in live}
+    mapped = []
+    for stored in comparison_rows(endpoints["all"][0], endpoints.tail_all):
+        day = timestamp(stored[0]).astimezone(NEW_YORK).date()
+        if day in observed:
+            continue
+        if day in planned:
+            raise DownloadError(f"{symbol}: missing live history comparison session {day}")
+        route = missing_route(symbol, day.isoformat(), source_generation, asof)
+        if route is None:
+            event(
+                "missing_history_route",
+                symbol=symbol,
+                session=day.isoformat(),
+                source_generation=source_generation,
+                lineage_generation=lineage_generation,
+            )
+            raise DownloadError(f"{symbol}: no accepted historical route for missing comparison session {day}")
+        if not lineage_generation or route.get("lineage_generation") != lineage_generation:
+            raise DownloadError("mapped endpoint routes changed lineage generation")
+        start, stop = _endpoint_window(stored, route["asof"], cutoff=cutoff)
+        metrics["mapped_endpoint_probes"] = metrics.get("mapped_endpoint_probes", 0) + 1
+        rows = fetch_rows(client, route["symbol"], "all", start, stop, asof=route["asof"])
+        rows = [row for row in rows if timestamp(row[0]).astimezone(NEW_YORK).date() == day]
+        detail = {**route, "symbol": symbol, "mapped_symbol": route["symbol"], "session": day.isoformat()}
+        if len(rows) != 1:
+            event("missing_mapped_history_endpoint", **detail)
+            raise DownloadError(
+                f"{symbol}: mapped label {route['symbol']} did not supply comparison session {day}"
+            )
+        mapped.extend(rows)
+        metrics["mapped_endpoint_recovered"] = metrics.get("mapped_endpoint_recovered", 0) + 1
+        event("mapped_history_endpoint", **detail)
+    if not mapped:
+        return None
+    decision = compare_history(endpoints["all"][0], endpoints.tail_all, (*live, *mapped))
+    if not decision.matched:
+        event(
+            "mapped_history_difference_unhandled",
+            symbol=symbol,
+            decision=decision.decision,
+            changed_sessions=decision.changed_sessions,
+            lineage_generation=lineage_generation,
+        )
+        raise DownloadError(f"{symbol}: mapped retained-history difference requires route-aware correction")
+    return decision
+
+
 @traced("retained_history_check")
 def check_retained_source(
     store,
@@ -79,6 +142,7 @@ def check_retained_source(
     indexed_generation=None,
     lineage_generation=None,
     dated_route=None,
+    missing_route=None,
 ):
     """Check a selected source independently of active-summary eligibility."""
     store = Path(store).absolute()
@@ -174,29 +238,50 @@ def check_retained_source(
             )
             source = publication["source"]
             request = _refresh_request(symbol, source, source_sha256=publication["source_sha256"])
-        routes = {}
+        routed = False
         dated_scopes = dated_route(symbol, request["source_sha256"], source) if dated_route else ()
-        if dated_scopes and endpoints["all"]:
+        if (dated_scopes or missing_route) and endpoints["all"]:
             from .live_check import comparison_windows, select_dated_endpoints
 
             first, last = endpoints["all"][0], endpoints["all"][-1]
             baseline = {**request, "first_all": first, "last_all": last, "tail_all": endpoints.tail_all}
             routes = select_dated_endpoints(baseline, dated_scopes)
-            if routes:
-                live = tuple(
-                    row
-                    for start, stop, asof in comparison_windows(baseline, routes)
-                    for row in fetch_rows(client, symbol, "all", start, stop, asof=asof)
+            live = tuple(
+                row
+                for start, stop, asof in comparison_windows(baseline, routes)
+                for row in fetch_rows(client, symbol, "all", start, stop, asof=asof)
+            )
+            recovered = (
+                _recover_missing_comparison(
+                    client,
+                    symbol,
+                    endpoints,
+                    live,
+                    asof=request["asof"],
+                    cutoff=timestamp(request["end_exclusive"]),
+                    source_generation=request["source_sha256"],
+                    lineage_generation=lineage_generation,
+                    missing_route=missing_route,
+                    metrics=getattr(client, "metrics", {}),
+                    planned=routes,
                 )
-                comparison = compare_history(first, endpoints.tail_all, live)
-                if not comparison.matched and (
+                if missing_route
+                else None
+            )
+            routed = bool(routes or recovered)
+            comparison = recovered or compare_history(first, endpoints.tail_all, live)
+            if (
+                routes
+                and not comparison.matched
+                and (
                     comparison.decision != "latest_session"
                     or timestamp(comparison.correction_session).astimezone(NEW_YORK).date() in routes
-                ):
-                    raise DownloadError(
-                        f"{symbol}: mapped retained-history difference requires route-aware correction"
-                    )
-        if not routes:
+                )
+            ):
+                raise DownloadError(
+                    f"{symbol}: mapped retained-history difference requires route-aware correction"
+                )
+        else:
             comparison = fetch_history(
                 client, symbol, endpoints, request["asof"], cutoff=timestamp(request["end_exclusive"])
             )
@@ -242,6 +327,8 @@ def check_retained_source(
             "correction_scope": comparison.decision,
             "correction_cause": "selected_all_rows_changed",
         }
+        if routed:
+            result["lineage_generation"] = lineage_generation
         if comparison.decision in ("latest_session", "full_history"):
             result.update(
                 comparison_asof=request["asof"],
@@ -257,7 +344,7 @@ def check_retained_source(
                     tail_all=endpoints.tail_all,
                     comparison=comparison,
                     comparison_asof=request["asof"],
-                    lineage_generation=lineage_generation if routes else None,
+                    lineage_generation=lineage_generation if routed else None,
                 ),
             )
         return result
@@ -931,7 +1018,7 @@ def acquire_retained(
     """First/latest all approval -> missing sessions, or selected full replacement."""
     from .live_check import comparison_windows, select_dated_endpoints
 
-    failures, probes, planned = {}, [], {}
+    failures, probes, planned, mappings = {}, [], {}, {}
     approved = dict(approved or {})
     source_generations = source_generations or {}
     lineage_generations = lineage_generations or {}
@@ -969,6 +1056,7 @@ def acquire_retained(
         if symbol in approved:
             continue
         asof = acquisition_asof(source, end)
+        mappings[symbol] = asof
         try:
             scopes = dated_route(symbol, source_generations.get(symbol), source) if dated_route else ()
             if scopes and endpoints["all"]:
@@ -1077,83 +1165,22 @@ def acquire_retained(
             if symbol in failures or symbol in approved or symbol in planned:
                 continue
             live = tuple(row for key, value in cache.items() if key[1] == symbol for row in value.rows)
-            observed_days = {timestamp(row[0]).astimezone(NEW_YORK).date() for row in live}
-            mapped = []
-            for stored in comparison_rows(endpoints["all"][0], endpoints.tail_all):
-                day = timestamp(stored[0]).astimezone(NEW_YORK).date()
-                if day in observed_days:
-                    continue
-                try:
-                    route = missing_route(symbol, day.isoformat(), source_generations.get(symbol))
-                    if route is None:
-                        event(
-                            "missing_history_route",
-                            symbol=symbol,
-                            session=day.isoformat(),
-                            source_generation=source_generations.get(symbol),
-                            lineage_generation=lineage_generations.get(symbol),
-                        )
-                        raise DownloadError(
-                            f"{symbol}: no accepted historical route for missing comparison session {day}"
-                        )
-                    generation = route.get("lineage_generation")
-                    prior = routed_generations.setdefault(symbol, generation)
-                    if (
-                        generation is None
-                        or prior != generation
-                        or generation != lineage_generations.get(symbol)
-                    ):
-                        raise DownloadError("mapped endpoint routes changed lineage generation")
-                    start, stop = _endpoint_window(stored, route["asof"], cutoff=end)
-                    metrics["mapped_endpoint_probes"] = metrics.get("mapped_endpoint_probes", 0) + 1
-                    alternate = completed_bars(
-                        client.fetch(route["symbol"], "all", start, stop, asof=route["asof"]),
-                        route["symbol"],
-                        "all",
-                        start,
-                        stop,
-                        route["asof"],
-                    )
-                    rows = tuple(
-                        row for row in alternate.rows if timestamp(row[0]).astimezone(NEW_YORK).date() == day
-                    )
-                    detail = {
-                        "symbol": symbol,
-                        "mapped_symbol": alternate.symbol,
-                        "session": day.isoformat(),
-                        **route,
-                    }
-                    detail["symbol"] = symbol
-                    detail["mapped_symbol"] = alternate.symbol
-                    if len(rows) == 1:
-                        mapped.extend(rows)
-                        observed_days.add(day)
-                        metrics["mapped_endpoint_recovered"] = metrics.get("mapped_endpoint_recovered", 0) + 1
-                        event("mapped_history_endpoint", **detail)
-                    else:
-                        event("missing_mapped_history_endpoint", **detail)
-                        raise DownloadError(
-                            f"{symbol}: mapped label {alternate.symbol} did not supply comparison session {day}"
-                        )
-                except (RuntimeError, OSError, ValueError) as error:
-                    failures[symbol] = (AcquisitionFailure.from_error(error), False)
-                    break
-            if symbol in failures or not mapped:
-                continue
             try:
-                decision = compare_history(endpoints["all"][0], endpoints.tail_all, (*live, *mapped))
-                if not decision.matched:
-                    event(
-                        "mapped_history_difference_unhandled",
-                        symbol=symbol,
-                        decision=decision.decision,
-                        changed_sessions=decision.changed_sessions,
-                        lineage_generation=routed_generations.get(symbol),
-                    )
-                    raise DownloadError(
-                        f"{symbol}: mapped retained-history difference requires route-aware correction"
-                    )
-                routed_decisions[symbol] = decision
+                decision = _recover_missing_comparison(
+                    client,
+                    symbol,
+                    endpoints,
+                    live,
+                    asof=mappings[symbol],
+                    cutoff=end,
+                    source_generation=source_generations.get(symbol),
+                    lineage_generation=lineage_generations.get(symbol),
+                    missing_route=missing_route,
+                    metrics=metrics,
+                )
+                if decision is not None:
+                    routed_decisions[symbol] = decision
+                    routed_generations[symbol] = lineage_generations[symbol]
             except (RuntimeError, OSError, ValueError) as error:
                 failures[symbol] = (AcquisitionFailure.from_error(error), False)
     comparison = PlannedClient(client, dict(cache))

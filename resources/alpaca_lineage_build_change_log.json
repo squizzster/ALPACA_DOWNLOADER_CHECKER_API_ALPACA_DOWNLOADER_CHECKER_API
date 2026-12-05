@@ -830,5 +830,12 @@
       "Retain a closed dated price route across a pricing generation change when the accepted ancestry covers the entire route and its mapping still applies.",
       "Hand an already-covered pricing publication to its lagging lineage group and checkpoint a matched history check under the pending obligation so an interrupted update can finish within its original scope."
     ]
+  },
+  {
+    "modifications": [
+      "Publish independent matches and corrections during a partially failed history check, retain per-source check outcomes, and identify restricted peers in unfinished group reports.",
+      "Use a verified successor ticker to recover a missing historical comparison at the accepted mapping date when the recorded rename, exact CUSIP and exact asset lookups agree.",
+      "Carry a completed identity-mapping replacement into an independently required coverage extension when its group expands, including recovery of an applicable empty suffix."
+    ]
   }
 ]

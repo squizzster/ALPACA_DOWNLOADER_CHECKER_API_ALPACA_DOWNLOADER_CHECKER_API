@@ -6,6 +6,7 @@ from libs.alpaca_pricing_download.contract import HISTORY_START
 from libs.alpaca_security_lineage.lineage import compact_asset
 from libs.common.debug_trace import event, traced
 
+from . import mapping_advances
 from .contract import LineageError, document_digest, failure_outcome, reusable_decision
 from .selection import DependencyGraph
 
@@ -36,6 +37,16 @@ def obligation(item, previous=None):
     prior_id = previous.get("obligation_id")
     same = prior_id and all(item.get(k) == previous.get(k) for k in keys)
     result = {**item, "obligation_id": prior_id if same else uuid4().hex}
+    mapped = previous.get("mapping_advance")
+    if (
+        mapped
+        and mapped["obligation_id"] == prior_id
+        and previous.get("status") != "complete"
+        and mapping_advances.applicable_requirement(item, mapped)
+    ):
+        result["mapping_advance"] = {**mapped, "obligation_id": result["obligation_id"]}
+    else:
+        result.pop("mapping_advance", None)
     if same and previous.get("covered_history") and previous.get("status") != "complete":
         result["covered_history"] = previous["covered_history"]
     else:
@@ -405,14 +416,21 @@ class WorkPolicy:
         self.index["symbols"].update(entries)
         self.graph.update(self._group_entries(entries))
 
+    def approved_history_generation(self, symbol, indexed):
+        """A price comparison that used a substitute label also owns a lineage selection."""
+        approved = self.history_approved.get(symbol)
+        if isinstance(approved, tuple):
+            generation, route_generation = approved
+            return generation if indexed.get("sha256") == route_generation else None
+        return approved
+
     def history_approval(self, symbol, selected_generation, indexed):
         """Bind the accepted check to the pricing source selected by this owner."""
         item = self.work[symbol]
         saved = item.get("covered_history")
-        if symbol in self.history_approved and (
-            not saved or saved["publication"]["source_sha256"] != self.history_approved[symbol]
-        ):
-            return self.history_approved[symbol] == selected_generation
+        approved = self.approved_history_generation(symbol, indexed)
+        if approved is not None and (not saved or saved["publication"]["source_sha256"] != approved):
+            return approved == selected_generation
         if saved is None:
             return False
         from .covered_history import applicable
@@ -529,6 +547,8 @@ class WorkPolicy:
             prior,
         )
         if item != prior:
+            if prior and not item.get("mapping_advance"):
+                mapping_advances.bind(self.context, symbol, item, pricing_target(prior))
             if _pending is None:
                 self._accept_requirements({symbol: item})
             else:
@@ -544,7 +564,8 @@ class WorkPolicy:
             if (
                 prior
                 and not item.get("covered_history")
-                and self.history_approved.get(symbol) == prior["publication"]["source_sha256"]
+                and self.approved_history_generation(symbol, self.index["symbols"].get(symbol, {}))
+                == prior["publication"]["source_sha256"]
             ):
                 self.history_approved.pop(symbol, None)
         self.work.update(updated)
@@ -1249,6 +1270,38 @@ class WorkPolicy:
                 return {**completed, "source_sha256": generation}
         return None
 
+    def owes_mapping_advance(self, symbol, source, generation, end):
+        item = self.work.get(symbol, {})
+        return mapping_advances.owes(item, generation, end) or mapping_advances.legacy_empty(
+            self, symbol, source, generation, end
+        )
+
+    def accept_independent_empty_suffixes(self, results):
+        from .dependency_suffixes import accept_empty_suffixes
+
+        groups = {row["symbol"]: self.graph.closure({row["symbol"]}) for row in results}
+        accept_empty_suffixes(self, groups, results)
+
+    def continued_mapping_advance(self, root, source, generation, target):
+        """Carry a full mapping replacement to its independently requested cutoff."""
+        from libs.alpaca_pricing_download.full_publication import MappingAppendApproval
+
+        from .dependency_suffixes import applicable_empty_suffix, group_empty_suffixes
+
+        symbol = source["symbol"]
+        item = self.work.get(symbol, {})
+        selected = mapping_advances.select(item, self.store, root, source, generation, target)
+        if selected is not None:
+            group = self.graph.closure({symbol})
+            receipts = group_empty_suffixes(group, self.work).get(symbol, ())
+            observed = applicable_empty_suffix(receipts, generation, source, target)
+            return MappingAppendApproval(selected, observed)
+        if root == self.store / "end_of_day/pricing" / symbol and mapping_advances.legacy_empty(
+            self, symbol, source, generation, target
+        ):
+            return MappingAppendApproval(None, True)
+        return None
+
     def continued_correction_advance(self, root, source, generation, target):
         """Select the unfinished suffix of the exact advance that produced a full correction."""
         from libs.alpaca_pricing_download.refresh import recover_selected_correction
@@ -1313,7 +1366,10 @@ class WorkPolicy:
         for symbol in self.work.keys() & sources.keys():
             generation = generations[symbol]
             target = correction_advance_target(self.work[symbol])
-            if not target or self.history_approved.get(symbol) == generation:
+            if (
+                not target
+                or self.approved_history_generation(symbol, self.index["symbols"].get(symbol, {})) == generation
+            ):
                 continue
             item, source = self.work[symbol], sources[symbol]
             contract = item["pricing_correction"]
@@ -1370,9 +1426,13 @@ class WorkPolicy:
                 "published_through_exclusive": projection.get("processed_through"),
                 "published_correction_id": projection.get("history_correction_id"),
                 "published_source_generation": entry.get("source_sha256"),
-                "approved_history_generation": self.history_approved.get(symbol),
+                "approved_history_generation": self.approved_history_generation(symbol, entry),
                 "pending_lineage_symbols": sorted(name for name in group if name in pending),
             }
+            if self.blocked:
+                blocked_peers = self.blocked.intersection(group.union(entry.get("group_members", ())))
+                if blocked_peers:
+                    facts[symbol]["blocked_group_symbols"] = sorted(blocked_peers)
         self.fail(
             facts, {"reason": "required pricing or lineage not complete"}, stage="completion", completion=facts
         )

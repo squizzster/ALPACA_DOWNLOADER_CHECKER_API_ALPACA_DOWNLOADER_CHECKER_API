@@ -11,15 +11,22 @@ from datetime import timedelta
 from pathlib import Path
 from unittest.mock import patch
 
-from test_alpaca_durable_maintenance import ActionCatalogueClient, fixture, rename, seed_group
+from test_alpaca_durable_maintenance import (
+    ActionCatalogueClient,
+    ProcessInterrupted,
+    fixture,
+    rename,
+    seed_group,
+)
 from test_alpaca_end_of_day_api import NativeCase, valid_bars
 from test_alpaca_lineage_build import IdentityClient, asset
-from test_alpaca_pricing_download import FakeClient, bar, snapshot
+from test_alpaca_pricing_download import FakeClient, bar, single_session_request, snapshot
 from test_alpaca_universe_update import CatalogueClient
 
-from libs.alpaca_lineage_build import observations, refresh, update
+from libs.alpaca_lineage_build import observations, refresh, universe_update, update
 from libs.alpaca_lineage_build.check_summary import rebuild
 from libs.alpaca_lineage_build.context import accept_context
+from libs.alpaca_lineage_build.metadata import EvidenceClient
 from libs.alpaca_lineage_build.pipeline import run_lineage
 from libs.alpaca_lineage_build.refresh import refresh_existing
 from libs.alpaca_lineage_build.universe_update import rebuild_universe, run_update
@@ -406,7 +413,10 @@ class UpdateHandoffRegressions(unittest.TestCase):
             self.assertTrue(first["complete"], first)
             approved = context.history_checks["AAA"]
             case.live = {"AAA": [bar("2016-01-04", "50"), case.old[-1]], "BBB": [case.old[-1]]}
-            with self.assertRaisesRegex(DownloadError, "live check incomplete"):
+            with (
+                patch.object(refresh, "prepare_refresh", side_effect=ProcessInterrupted) as prepare,
+                self.assertRaises(ProcessInterrupted),
+            ):
                 refresh_existing(
                     store,
                     pricing_client=case.pricing,
@@ -414,6 +424,7 @@ class UpdateHandoffRegressions(unittest.TestCase):
                     end_date="2026-10-20",
                     context=context,
                 )
+            self.assertEqual(prepare.call_args.args[1], {"AAA"})
             self.assertIs(context.history_checks["AAA"], approved)
             self.assertEqual(context.history_scope("check", "AAA", approved).target, "2026-10-17")
             compared = context.history_comparisons["AAA"]
@@ -558,7 +569,12 @@ class UpdateHandoffRegressions(unittest.TestCase):
                 context = accept_context(store)
                 first = bar("2026-01-05", "50") if differed else initial["BBB"][0]
                 case.live = {**initial, "BBB": [first, bar("2026-01-06")], "CCC": [bar("2026-01-06")]}
-                with self.assertRaisesRegex(DownloadError, "live check incomplete"):
+                # Stop after comparison and before correction so the later dependency
+                # acquisition must consume the existing comparison in both cases.
+                with (
+                    patch.object(refresh, "prepare_refresh", side_effect=ProcessInterrupted),
+                    self.assertRaises(ProcessInterrupted),
+                ):
                     refresh_existing(
                         store,
                         pricing_client=case.pricing,
@@ -1279,25 +1295,157 @@ class UpdateHandoffRegressions(unittest.TestCase):
         case.pages.clear()
         return store, assets
 
-    def test_partial_check_retains_difference_without_approving_its_uncorrected_history(self):
-        with fixture() as case:
-            store, assets = self.seed_independent_pair(case, ("AAA", "BBB", "CCC"))
-            case.live["BBB"] = [bar("2016-01-04", "50"), case.old[-1], bar("2026-10-19")]
-            case.live["CCC"] = [case.old[-1]]
-            rounds = []
-            original = update.refresh_existing
-
-            def observed(*args, **kwargs):
-                before = len(case.pages)
-                try:
-                    return original(*args, **kwargs)
-                finally:
-                    context = kwargs["context"]
-                    rounds.append(
-                        (dict(context.history_checks), dict(context.history_comparisons), case.pages[before:])
+    def test_missing_source_holds_its_linked_peer_only_with_and_without_work_policy(self):
+        for use_policy in (False, True):
+            for different in (False, True):
+                with self.subTest(work_policy=use_policy, different=different), fixture() as case:
+                    store = seed_group(case)
+                    assets = {s: asset(s) for s in ("AAA", "BBB", "CCC")}
+                    identity = ActionCatalogueClient(
+                        list(assets.values()), [rename()], exact={**assets, "111111111": assets["BBB"]}
                     )
+                    download.download_pricing(store, "CCC", "2026-10-17", client=FakeClient(case.old))
+                    self.assertEqual(run_lineage(store, ["CCC"], identity_client=identity)["failed"], 0)
+                    context = accept_context(store)
+                    index = context.select_index(context.accept_store().root)
+                    self.assertIn("BBB", index["symbols"]["AAA"]["group_members"])
+                    self.assertNotIn("CCC", index["symbols"]["AAA"]["group_members"])
+                    policy = (
+                        WorkPolicy(store, index, {}, [], "2026-10-20", context=context) if use_policy else None
+                    )
+                    new_bar = bar("2026-10-19")
+                    case.live = {s: [*case.old, new_bar] for s in assets}
+                    case.live["AAA"] = [case.old[-1], new_bar]
+                    if different:
+                        case.live["BBB"][0] = bar("2016-01-04", "50")
+                    before = {s: snapshot(store / "end_of_day/pricing" / s) for s in ("AAA", "BBB")}
 
-            with patch.object(update, "refresh_existing", side_effect=observed):
+                    def page(params):
+                        if {"AAA", "BBB"}.intersection(params["symbols"].split(",")):
+                            self.assertTrue(single_session_request(params))
+                            self.assertLess(params["start"][:10], "2026-10-17")
+                            self.assertEqual(params["adjustment"], "all")
+                        return case.page(params)
+
+                    with patch.object(case.pricing, "_get", side_effect=page):
+                        result = update.update_everything(
+                            store,
+                            "2026-10-20",
+                            pricing_client=case.pricing,
+                            identity_client=identity,
+                            work_policy=policy,
+                            context=context,
+                            recover_pending=False,
+                        )
+                    self.assertEqual(read_pricing_views(store, "CCC")["all"][-1][0][:10], "2026-10-19")
+                    self.assertEqual({s: snapshot(store / "end_of_day/pricing" / s) for s in before}, before)
+                    self.assertFalse(result["complete"])
+                    check = result["stages"]["refresh"]["check"]
+                    self.assertEqual([failure["symbol"] for failure in check["failures"]], ["AAA"])
+                    self.assertEqual(check["stats"]["differed"], int(different))
+
+    def test_standalone_partial_check_holds_a_group_first_linked_during_lineage(self):
+        for correct_peer in (False, True):
+            with self.subTest(correct_peer=correct_peer), fixture() as case:
+                store, assets = self.seed_independent_pair(case, ("AAA", "BBB", "CCC"))
+                action_day = "2026-10-16" if correct_peer else "2026-10-19"
+                identity = IdentityClient(
+                    {**assets, "111111111": assets["BBB"]}, [{**rename(), "process_date": action_day}]
+                )
+                evidence = EvidenceClient(identity)
+                prior_restrictions = evidence.restricted_identifiers
+                case.live["AAA"] = [case.old[-1]]
+                if correct_peer:
+                    case.live["BBB"][0] = bar("2016-01-04", "50")
+                root = store / "end_of_day/lineage"
+                before = refresh.storage.read_index(root)["symbols"]
+                self.assertEqual(before["BBB"]["group_members"], ["BBB"])
+                locks = refresh.storage.pricing_locks
+                corporate_actions = identity.get_corporate_actions
+
+                def allowed_actions(symbol, start, end):
+                    self.assertNotEqual(symbol, "AAA", "retraversed restricted source metadata")
+                    return corporate_actions(symbol, start, end)
+
+                def allowed_locks(store, group, **kwargs):
+                    self.assertFalse({"AAA", "BBB"}.issubset(group), "opened newly restricted group")
+                    return locks(store, group, **kwargs)
+
+                def allowed_request(params):
+                    if "AAA" in params["symbols"].split(","):
+                        self.assertTrue(single_session_request(params))
+                        self.assertLess(params["start"][:10], "2026-10-17")
+                        self.assertEqual(params["adjustment"], "all")
+                    return case.page(params)
+
+                with (
+                    patch.object(refresh.storage, "pricing_locks", side_effect=allowed_locks),
+                    patch.object(case.pricing, "_get", side_effect=allowed_request),
+                    patch.object(identity, "get_corporate_actions", side_effect=allowed_actions),
+                ):
+                    result = update.update_everything(
+                        store,
+                        "2026-10-20",
+                        pricing_client=case.pricing,
+                        identity_client=identity,
+                        evidence_client=evidence,
+                        recover_pending=False,
+                    )
+                self.assertFalse(result["complete"])
+                self.assertIs(evidence.restricted_identifiers, prior_restrictions)
+                self.assertFalse(prior_restrictions)
+                after = refresh.storage.read_index(root)["symbols"]
+                self.assertEqual(after["AAA"]["sha256"], before["AAA"]["sha256"])
+                self.assertEqual(after["BBB"]["sha256"], before["BBB"]["sha256"])
+                self.assertNotEqual(after["CCC"]["sha256"], before["CCC"]["sha256"])
+                self.assertEqual(read_pricing_views(store, "CCC")["all"][-1][0][:10], "2026-10-19")
+                outcomes = [
+                    *result["stages"]["refresh"]["lineage"]["results"],
+                    *result["stages"]["lineage"]["results"],
+                ]
+                held = [item for item in outcomes if item.get("blocked_group_symbols")]
+                self.assertEqual(
+                    [(item["affected"], item["blocked_group_symbols"]) for item in held],
+                    [(["AAA", "BBB"], ["AAA"])],
+                )
+
+    def test_successive_partial_checks_publish_independent_append_and_both_corrections(self):
+        with fixture() as case:
+            store, assets = self.seed_independent_pair(case, ("MATCH", "LAST", "EARLY", "FIRST", "SECOND"))
+            new_bar = bar("2026-10-19")
+            case.live["LAST"] = [case.old[0], bar("2026-10-16", "45"), new_bar]
+            case.live["EARLY"] = [bar("2016-01-04", "50"), case.old[-1], new_bar]
+            # A changed observed row cannot establish a correction while another row is missing.
+            case.live["FIRST"] = [bar("2026-10-16", "99"), new_bar]
+            case.live["SECOND"] = [case.old[0], new_bar]
+            checks = {}
+            verify = refresh.verify
+            read_bytes = Path.read_bytes
+
+            def maintenance(*args, **kwargs):
+                if "symbols" in kwargs:
+                    # Model a source admitted after discovery using the first maintenance selector.
+                    kwargs["symbols"] = kwargs["symbols"] - {"SECOND"}
+                return update.update_everything(*args, **kwargs)
+
+            def compare_once(snapshot, *args, **kwargs):
+                selected = {entry["symbol"] for entry in snapshot["entries"]}
+                self.assertFalse(selected.intersection(checks), "retained-history comparison repeated")
+                handoff = verify(snapshot, *args, **kwargs)
+                checks.update((s, item["decision"]) for s, item in handoff["comparisons"].items())
+                checks.update((item["symbol"], item["endpoint"]) for item in handoff["missing_endpoints"])
+                return handoff
+
+            def reject_unselected_payload(path):
+                if path.suffix == ".gz" and {"FIRST", "SECOND"}.intersection(path.parts):
+                    self.fail(f"read retained prices for an incomplete source: {path}")
+                return read_bytes(path)
+
+            with (
+                patch.object(universe_update, "update_everything", side_effect=maintenance),
+                patch.object(refresh, "verify", side_effect=compare_once),
+                patch.object(Path, "read_bytes", reject_unselected_payload),
+            ):
                 result = run_update(
                     store,
                     "2026-10-20",
@@ -1305,23 +1453,41 @@ class UpdateHandoffRegressions(unittest.TestCase):
                     identity_client=CatalogueClient(list(assets.values())),
                     registry=case.registry,
                 )
-            self.assertFalse(result["complete"], result)
-            self.assertEqual(set(rounds[0][0]), {"AAA"})
+            rows = {symbol: read_pricing_views(store, symbol)["all"] for symbol in assets}
+            self.assertEqual(rows["MATCH"][-1][0][:10], "2026-10-19")
+            self.assertEqual((rows["LAST"][1][1], rows["LAST"][-1][0][:10]), ("45", "2026-10-19"))
+            self.assertEqual((rows["EARLY"][0][1], rows["EARLY"][-1][0][:10]), ("50", "2026-10-19"))
+            self.assertEqual((len(rows["FIRST"]), len(rows["SECOND"])), (2, 2))
+            self.assertEqual(rows["FIRST"], rows["SECOND"])
             self.assertEqual(
-                {s: item[2].decision for s, item in rounds[0][1].items()},
-                {"AAA": "unchanged", "BBB": "full_history"},
+                checks,
+                {
+                    "MATCH": "unchanged",
+                    "LAST": "latest_session",
+                    "EARLY": "full_history",
+                    "FIRST": "first",
+                    "SECOND": "last",
+                },
             )
-            # Replacement and its independent output checks remain. The daily
-            # summary comparisons themselves must not be repeated.
+            matched_history = [
+                p for p in case.pages if "MATCH" in p["symbols"].split(",") and p["start"][:10] < "2026-10-17"
+            ]
             self.assertEqual(
-                result["stages"]["maintenance_after_discovery"]["stages"]["refresh"]["check"]["stats"][
-                    "checked"
-                ],
-                0,
+                [(p["adjustment"], p["start"][:10]) for p in matched_history],
+                [("all", "2016-01-04"), ("all", "2026-10-16")],
             )
-            self.assertFalse(any("AAA" in p["symbols"].split(",") for p in rounds[1][2]))
-            rows = read_pricing_views(store, "BBB")["all"]
-            self.assertEqual((rows[0][1], len(rows)), ("50", 3))
+            self.assertTrue(all(single_session_request(p) for p in matched_history))
+            self.assertEqual(result["pending_work"], 2)
+            self.assertFalse(result["complete"])
+            self.assertTrue(result["stages"]["serving_catalogue"]["complete"])
+            for phase, symbol, endpoint in (
+                ("maintenance", "FIRST", "first"),
+                ("maintenance_after_discovery", "SECOND", "last"),
+            ):
+                check = result["stages"][phase]["stages"]["refresh"]["check"]
+                self.assertEqual(check["stats"]["missing"], 1)
+                self.assertEqual([f["symbol"] for f in check["failures"]], [symbol])
+                self.assertEqual([e["endpoint"] for e in check["failures"][0]["missing_endpoints"]], [endpoint])
 
     def test_successful_append_is_retained_when_peer_append_fails(self):
         with fixture() as case:
@@ -1396,7 +1562,9 @@ class UpdateHandoffRegressions(unittest.TestCase):
                     registry=case.registry,
                 )
             self.assertFalse(result["complete"], result)
-            self.assertIn("live check incomplete: 1 missing", result["stages"]["maintenance"]["error"])
+            self.assertEqual(
+                result["stages"]["maintenance"]["stages"]["refresh"]["check"]["stats"]["missing"], 1
+            )
             self.assertGreaterEqual(len(rounds), 2)
             self.assertEqual(set(rounds[0][0]), {"AAA"})
             self.assertFalse(any("AAA" in p["symbols"].split(",") for p in rounds[1][1]))
@@ -1415,8 +1583,9 @@ class UpdateHandoffRegressions(unittest.TestCase):
                     end_date="2026-10-17",
                     context=context,
                 )
-                with self.assertRaisesRegex(DownloadError, "live check incomplete"):
-                    refresh_existing(store, **arguments)
+                partial = refresh_existing(store, **arguments)
+                self.assertFalse(partial["complete"])
+                self.assertEqual(partial["check"]["stats"]["missing"], 1)
                 self.assertEqual(set(context.history_checks), {"AAA"})
                 if invalidation == "generation":
                     case.live["AAA"] = [case.old[0], bar("2026-10-15"), case.old[-1]]

@@ -143,10 +143,12 @@ class WorkBatchTests(unittest.TestCase):
             }
             for symbol in ("S0", "S1")
         }
-        policy = WorkPolicy(self.store, {"symbols": {}}, work, [], "2026-10-21")
+        deferred = [{"symbol": "PUBLISHED_PEER"}, {"symbol": "UNRELATED"}]
+        policy = WorkPolicy(self.store, {"symbols": {}}, work, deferred, "2026-10-21")
         entries = {
             "S0": {
                 "source_sha256": "source",
+                "group_members": ["PUBLISHED_PEER", "S0"],
                 "projection": {
                     "processed_through": "2026-10-20T00:00:00Z",
                     "history_correction_id": "accepted-correction",
@@ -175,5 +177,7 @@ class WorkBatchTests(unittest.TestCase):
         self.assertEqual(reports["S0"]["published_through_exclusive"], "2026-10-20T00:00:00Z")
         self.assertEqual(reports["S0"]["published_correction_id"], "accepted-correction")
         self.assertEqual(reports["S0"]["approved_history_generation"], "source")
+        self.assertEqual(reports["S0"]["blocked_group_symbols"], ["PUBLISHED_PEER"])
+        self.assertNotIn("blocked_group_symbols", reports["S1"])
         self.assertIsNone(reports["S1"]["published_through_exclusive"])
         self.assertIsNone(reports["S1"]["approved_history_generation"])

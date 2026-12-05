@@ -23,7 +23,7 @@ Serving may read selected prices to assemble a history. Retries and reads cannot
 `./alpaca-cli-eod update` maintains pricing → lineage → serving. [Invocation](operations.md#daily-update) · [Storage guarantees](technical-contracts.md#trust-and-ownership)
 
 1. Before discovery acquisition advances dependencies, reconcile changed identities or lost eligibility, then process existing eligible summary members through live check → correction → append. Request the first full New York session and the selected tail within completed coverage. Request overlapping dates once.
-2. For a lagging retained dependency, acquire the missing suffix first. Empty suffixes leave storage untouched. Nonempty suffixes carry their observations into approved acquisition.
+2. For a conditional retained dependency, acquire the missing suffix first. An empty suffix satisfies that dependency. An independent coverage obligation can still require publication through its cutoff.
 3. After discovery, check newly eligible or invalidated members lacking an applicable acquisition or append approval. Unchanged checks carry their summary entry, generation and original request scope within the operation. Durable corrections retain scope, cause and observations across restart.
 
 Pricing publishes the comparison tail each time. Recognized legacy sources publish it through a bounded metadata upgrade before provider work. Local correction and append share partition assembly. Lineage and serving retain applicable work before the corrected session. [Pricing protocol](technical-contracts.md#pricing-acquisition-and-continuation)

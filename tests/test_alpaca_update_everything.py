@@ -7,6 +7,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from sqlite_crash_fixture import leave_hot_journal
 from test_alpaca_lineage_build import IdentityClient, asset
@@ -713,14 +714,52 @@ class UpdateEverythingTests(unittest.TestCase):
         self.assertEqual(self.identity.request_count, 0)
         self.assertEqual(files_snapshot(self.store / "end_of_day/pricing"), pricing)
 
-    def test_missing_live_boundary_stops_before_any_publication_or_append(self):
+    def test_missing_live_boundary_preserves_its_source_and_appends_independent_peer(self):
         self.live["AAA"] = []
-        before = files_snapshot(self.store)
+        missing = files_snapshot(self.store / "end_of_day/pricing/AAA")
         result = self.run_update()
+        self.assertEqual(read_pricing_views(self.store, "BBB")["all"][-1][0][:10], "2026-10-16")
+        self.assertEqual(files_snapshot(self.store / "end_of_day/pricing/AAA"), missing)
         self.assertFalse(result["complete"])
-        self.assertEqual(result["failed_stage"], "refresh")
-        self.assertIn("live check incomplete", result["error"])
+        self.assertEqual(result["stages"]["refresh"]["check"]["stats"]["missing"], 1)
+        self.assertEqual([item["symbol"] for item in result["stages"]["append"]["results"]], ["BBB"])
+        suffix = [p for p in self.calls if p["start"][:10] == "2026-10-15"]
+        self.assertTrue(suffix)
+        self.assertTrue(all(p["symbols"] == "BBB" for p in suffix))
+
+    def test_all_incomplete_comparisons_leave_every_publication_untouched(self):
+        self.live["AAA"] = self.live["BBB"] = []
+        before = files_snapshot(self.store)
+        with patch.object(update, "append_ready", side_effect=AssertionError("no approved sources")):
+            result = self.run_update()
+        self.assertFalse(result["complete"])
+        refresh = result["stages"]["refresh"]
+        self.assertEqual((refresh["failed"], refresh["check"]["stats"]["missing"]), (2, 2))
+        self.assertEqual([item["symbol"] for item in refresh["check"]["failures"]], ["AAA", "BBB"])
+        self.assertNotIn("append", result["stages"])
         self.assertEqual(files_snapshot(self.store), before)
+
+    def test_failed_provider_confirmation_allows_independent_latest_correction_and_append(self):
+        self.live["BBB"][1] = bar("2026-10-14", "44")
+        before = files_snapshot(self.store / "end_of_day/pricing/AAA")
+
+        def page(params):
+            if params["symbols"] == "AAA":
+                raise HTTPError("https://example.test", 403, "denied", {}, None)
+            response = self.page(params)
+            if params["start"][:10] == "2016-01-04":
+                response["bars"].pop("AAA", None)
+            return response
+
+        with patch.object(self.client, "_get", side_effect=page):
+            result = self.run_update()
+        rows = read_pricing_views(self.store, "BBB")["all"]
+        self.assertEqual((rows[1][1], rows[-1][0][:10]), ("44", "2026-10-16"))
+        self.assertEqual(files_snapshot(self.store / "end_of_day/pricing/AAA"), before)
+        self.assertFalse(result["complete"])
+        check = result["stages"]["refresh"]["check"]
+        self.assertEqual((check["stats"]["failed"], check["stats"]["missing"]), (1, 0))
+        self.assertEqual([item["symbol"] for item in check["failures"]], ["AAA"])
 
     def test_malformed_append_page_preserves_all_publications(self):
         before = files_snapshot(self.store)

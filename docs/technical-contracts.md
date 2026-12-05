@@ -398,9 +398,10 @@ new pricing acceptance, provider request or payload audit.
 ## Pricing acquisition and continuation
 
 Ordinary downloads, retained dependencies and daily-summary members compare the first stored fully adjusted
-(`all`) row and latest up to ten stored `all` rows. Request the first full New York session, capped at accepted
-coverage, then one selected tail window. Request/compare overlapping dates once. A one-session history takes one
-request. Compare timestamp, OHLC, volume, trade count and VWAP exactly under existing numerical equality.
+(`all`) row and latest up to ten stored `all` rows. Request the first New York session once. Group the remaining
+selected dates into runs of consecutive exchange sessions and cap each request at accepted coverage. A gap
+containing an unselected exchange session starts a new request, even within the ten-row tail. A one-session
+history takes one request. Compare timestamp, OHLC, volume, trade count and VWAP under existing numerical equality.
 
 | Completed comparison | Work |
 |---|---|
@@ -514,7 +515,7 @@ rows. Debug emits completed selection. Progress counts each HTTP page once. Plan
 action/dense-history budget = eight. Local correction holds `all`, leaving one to seven direct views. Dependent
 plans report actual selections as responses arrive.
 
-For a lagging retained dependency, run adaptive acquisition on the missing suffix first. Complete empty suffix
+For a conditional lagging retained dependency, run adaptive acquisition on the missing suffix first. A completed empty suffix
 leaves retained endpoints, payloads and coverage untouched, without historical comparison. Nonempty selects
 ordinary dependency acquisition. After mandatory generation-bound first/tail `all` comparison, consume the same
 in-memory responses, hashes and decision. Failed/incompletely paginated selections stay pending. Across
@@ -557,6 +558,14 @@ alternate. Read only missing selected sources' receipts, once per selected compa
 to receipt generation invalidates only the affected routed comparison. Plan from accepted facts without peer
 lookup or new identity calculation. Backward routing stops at each earlier rename, preventing later reuse from
 redirecting the former owner.
+
+For a retained session before a direct same-CUSIP rename, the original request's mapping date can select the
+successor label. The selected receipt must cover that mapping and put both labels in one membership. Positive
+exact lookups for both labels and the CUSIP must agree on the asset UUID, and the successor and CUSIP responses
+must name the successor. A competing or later rename involving either label within that scope prevents this
+route. Request only the missing session, keep its returned ticker and mapping date, and compare the actual bar.
+A completed check outside the daily summary carries the selected pricing and lineage generations. A change
+to either generation invalidates that routed approval, including after a standalone stage handoff.
 
 Successive owners of one ticker: compact index supplies dated scope from completed merger boundary and former
 owner's last selected observation. Before request planning, select matching scope for first/tail observations.
@@ -779,6 +788,14 @@ normal pricing append. Use a completed all-view empty selection directly within 
 and acquire missing suffix once. After interruption, installed request/ancestry establish which corrected prefix
 reached cutoff. Different predecessor, earlier changed price or changed mapping invalidates.
 
+Discovery can also extend an independent target after a full mapping-qualified acquisition published at an
+earlier cutoff in the update. Carry that producer's pricing generation, accepted endpoints, mapping fingerprint,
+covered range and new obligation into the suffix request. A positive suffix appends its rows. A completed empty
+suffix advances the independently required coverage through the same publication journal. For an older pending
+obligation, the installed full-range acquisition and its lineage projection must select the same mapping and
+generation, with an existing completed empty selection for the exact suffix. A partial acquisition or a mapping
+fingerprint alone cannot authorize this recovery.
+
 **Comparison, correction and append.** Ordinary eligible summary members complete maintenance before discovery
 advances dependencies. Reconcile selected changed identity/lost eligibility before maintenance. Missing older
 endpoints may select retained lineage review first. Bind missing sessions/mapping to current summary boundary.
@@ -807,10 +824,12 @@ full replacement via pricing. Append approval additionally binds current correct
 renewed corrections. Successful corrections/appends retain approvals once lineage accepts exact generations,
 even on peer failure. For a dated comparison, the approved append retains the lineage route selected for
 the successor pricing generation. A later route change invalidates that approval. Incomplete lineage
-cannot lend approval. Refresh forwards completed independent subset
-even when aggregate incomplete. A legacy-tail metadata publication also completes its lineage generation handoff
-without repeated tail assembly or comparison. Exclude failed/restricted dependency groups. Successful peers
-acknowledge without reopening completed lineage.
+cannot lend approval. Each maintenance pass forwards its completed independent comparisons. A missing session
+or failed request stays with that source. Members of its dependency group wait for the shared lineage
+publication, including when freshly observed metadata first establishes the link. Other groups can correct,
+append, publish and acknowledge in the same run. A pass with no eligible
+completed comparisons starts no append. A legacy-tail metadata publication also completes its lineage
+generation handoff without repeating tail assembly or comparison.
 
 Missing-session completion approves only selected sessions. Otherwise daily first/tail comparison still requires
 applicable retained-history approval. Insertion preserving every retained observation and effective mapping

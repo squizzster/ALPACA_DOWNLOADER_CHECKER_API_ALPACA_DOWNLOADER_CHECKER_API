@@ -372,15 +372,20 @@ class EvidenceClient:
                     self._otc_probing = False
                 self._trade_condition.notify_all()
 
+    def _check_restricted_identifier(self, identifier):
+        if identifier in self.restricted_identifiers:
+            from .work_contract import WorkDeferred
+
+            error = WorkDeferred(f"{identifier}: metadata request is deferred")
+            error.request_identifiers = [identifier]
+            raise error
+
     def get_asset_lookup(
         self, identifier, *, completed_lookup=None, lookup_kind="cusip", reason="exact_mapping_required"
     ):
         if self.work_policy is not None:
             self.restricted_identifiers.update(self.work_policy.restricted_identifiers)
-        if identifier in self.restricted_identifiers:
-            from .work_contract import WorkDeferred
-
-            raise WorkDeferred(f"{identifier}: metadata request is deferred")
+        self._check_restricted_identifier(identifier)
         if self.work_policy is not None:
             self.work_policy.check({identifier})
         if identifier not in self.assets:
@@ -795,10 +800,7 @@ class EvidenceClient:
         if self.work_policy is not None:
             self.restricted_identifiers.update(self.work_policy.restricted_identifiers)
             self.work_policy.check({symbol})
-        if symbol in self.restricted_identifiers:
-            from .work_contract import WorkDeferred
-
-            raise WorkDeferred(f"{symbol}: metadata request is deferred")
+        self._check_restricted_identifier(symbol)
         key = (symbol, start, end)
         if not self._covered(key):
             if self.supports_plans:

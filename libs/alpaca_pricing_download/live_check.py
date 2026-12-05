@@ -24,7 +24,7 @@ from .endpoints import (
 )
 from .http import execute_bar_plan
 
-VERSION = 13
+VERSION = 14
 DEFAULT_BATCH_SIZE = 4000
 
 

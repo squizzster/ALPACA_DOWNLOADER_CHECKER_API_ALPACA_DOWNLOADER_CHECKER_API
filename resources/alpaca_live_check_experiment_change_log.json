@@ -66,5 +66,10 @@
     "modifications": [
       "Plan dated fully adjusted comparison windows before live requests when accepted lineage distinguishes successive occupants of the same ticker."
     ]
+  },
+  {
+    "modifications": [
+      "Compare sparse tails in separate runs of selected exchange sessions and retain the original mapping date on a verified successor-label lookup."
+    ]
   }
 ]

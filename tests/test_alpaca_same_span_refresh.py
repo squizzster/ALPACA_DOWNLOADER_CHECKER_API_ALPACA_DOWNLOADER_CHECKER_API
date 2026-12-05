@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_alpaca_lineage_build import IdentityClient, asset
-from test_alpaca_pricing_download import FakeClient, bar
+from test_alpaca_pricing_download import FakeClient, bar, single_session_request
 from test_alpaca_pricing_download import snapshot as files_snapshot
 
 from libs.alpaca_cli import main
@@ -98,12 +98,19 @@ class SameSpanRefreshTests(unittest.TestCase):
         self.assertEqual({item["symbol"] for item in result["pricing"]["results"]}, {"AAA", "BBB"})
         # Raw/all at each exact retained range; accepted all observations supply its confirmation.
         self.assertEqual(result["pricing"]["requests"]["page_requests"], 6)
-        histories = [
-            p for p in self.calls if (timestamp(p["end"]) - timestamp(p["start"])).total_seconds() >= 86400
-        ]
+        histories = [p for p in self.calls if not single_session_request(p)]
+        self.assertCountEqual(
+            [(p["symbols"], p["start"][:10], p["adjustment"]) for p in histories],
+            [
+                ("AAA", "2026-10-01", "raw"),
+                ("BBB", "2026-10-03", "raw"),
+                ("AAA", "2026-10-01", "all"),
+                ("BBB", "2026-10-03", "all"),
+            ],
+        )
         self.assertEqual(
-            {(p["symbols"], p["start"][:10]) for p in histories},
-            {("AAA", "2026-10-01"), ("AAA", "2026-10-02"), ("BBB", "2026-10-03"), ("CCC", "2026-10-02")},
+            sorted(p["start"][:10] for p in self.calls if p["symbols"] == "CCC"),
+            ["2026-10-01", "2026-10-02", "2026-10-13"],
         )
         self.assertEqual(files_snapshot(self.root("CCC")), unchanged)
         for name in ("AAA", "BBB"):
@@ -209,12 +216,15 @@ class SameSpanRefreshTests(unittest.TestCase):
         ]
         self.assertEqual(len(full), 4)
 
-    def test_incomplete_live_check_publishes_nothing(self):
+    def test_incomplete_live_check_preserves_missing_source_and_corrects_independent_history(self):
         self.live["BBB"] = []
-        before = files_snapshot(self.store)
-        with self.assertRaisesRegex(DownloadError, "live check incomplete"):
-            self.run_refresh()
-        self.assertEqual(files_snapshot(self.store), before)
+        unchanged = {symbol: files_snapshot(self.root(symbol)) for symbol in ("BBB", "CCC")}
+        result = self.run_refresh()
+        self.assertEqual(read_pricing_views(self.store, "AAA")["all"][0][1], "456")
+        self.assertFalse(result["complete"])
+        self.assertEqual(result["check"]["stats"]["missing"], 1)
+        self.assertEqual([item["symbol"] for item in result["pricing"]["results"]], ["AAA"])
+        self.assertEqual({symbol: files_snapshot(self.root(symbol)) for symbol in unchanged}, unchanged)
 
     def test_changed_summary_during_acquisition_prevents_first_replacement(self):
         entries = {item["symbol"]: item for item in summary.read_snapshot(self.store)["entries"]}

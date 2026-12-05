@@ -23,6 +23,11 @@ def accept_report(value, operation, *, allow_previous=False):
     binding = implementation_binding()
     bindings = [binding]
     current = tuple(binding[name] for name in ("debug", "policy_lab", "correlation_runtime", "lineage_runtime"))
+    if (allow_previous or operation == "coverage") and current == (29, 29, 116, 141):
+        # Daily pricing handoffs leave completed ownership comparisons and coverage reports applicable.
+        binding = {**binding, "lineage_runtime": 140}
+        bindings.append(binding)
+        current = (29, 29, 116, 140)
     if (allow_previous or operation == "coverage") and current == (29, 29, 116, 140):
         # Membership-transfer publication leaves completed diagnostic decisions intact.
         binding = {**binding, "lineage_runtime": 139}

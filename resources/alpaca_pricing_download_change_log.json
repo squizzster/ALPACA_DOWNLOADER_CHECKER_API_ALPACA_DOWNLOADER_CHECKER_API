@@ -402,5 +402,11 @@
     "modifications": [
       "Lend the current pricing source to dated history comparison routing so an accepted unchanged prefix and applicable mapping can retain a previously completed closed route."
     ]
+  },
+  {
+    "modifications": [
+      "Split sparse retained comparison tails at unselected exchange sessions and preserve exact New York session and coverage bounds.",
+      "Extend an approved full mapping replacement using its selected suffix, preserving its generation and observations across the pricing handoff."
+    ]
   }
 ]

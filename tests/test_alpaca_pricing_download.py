@@ -149,10 +149,19 @@ class PricingDownloadTests(unittest.TestCase):
         self.assertEqual(result["mode"], "update")
         self.assertEqual(result["consistency_check"], "matched")
         self.assertEqual(result["updated_boundaries"], ["current_month"])
-        self.assertEqual(len(client.calls), 4)
-        self.assertEqual([call[1] for call in client.calls[:2]], ["all", "all"])
-        self.assertEqual({call[2].date().isoformat() for call in client.calls[:2]}, {"2016-01-04", "2025-12-31"})
-        self.assertTrue(all(call[2] == timestamp("2026-10-14T00:00:00Z") for call in client.calls[2:]))
+        self.assertEqual(
+            [
+                (adjustment, start.date().isoformat(), end.date().isoformat())
+                for _, adjustment, start, end in client.calls
+            ],
+            [
+                ("all", "2016-01-04", "2016-01-05"),
+                ("all", "2025-12-31", "2026-01-03"),
+                ("all", "2026-09-30", "2026-10-02"),
+                ("raw", "2026-10-14", "2026-10-15"),
+                ("all", "2026-10-14", "2026-10-15"),
+            ],
+        )
         self.assertEqual(set(client.asofs), {"2026-10-15"})
         for relative in before:
             if relative not in ("source.manifest.json", VALIDATOR_FILE) and not relative.startswith("2026/Oct/"):
@@ -167,7 +176,7 @@ class PricingDownloadTests(unittest.TestCase):
         updated = self.bars + [bar("2026-10-30"), bar("2026-11-02")]
         client, result = self.run_download("2026-11-03", updated)
         self.assertEqual(result["updated_boundaries"], ["current_year", "current_month"])
-        self.assertEqual(client.calls[2][2], timestamp("2026-10-14T00:00:00Z"))
+        self.assertEqual([call[2] for call in client.calls[3:]], [timestamp("2026-10-14T00:00:00Z")] * 2)
         self.assertFalse((self.root / "2026/Oct").exists())
         self.assertTrue((self.root / "2026/Nov/month.manifest.json").exists())
         self.assertEqual(cold.st_ino, (self.root / "completed_years.raw.csv.gz").stat().st_ino)
@@ -219,8 +228,10 @@ class PricingDownloadTests(unittest.TestCase):
                 self.assertEqual(
                     result["updated_boundaries"], ["completed_years", "current_year", "current_month"]
                 )
-                self.assertEqual(len(client.calls), 5)  # Completed all evidence is not confirmed again.
-                self.assertTrue(all(call[2] == timestamp("2016-01-01T00:00:00Z") for call in client.calls[2:4]))
+                self.assertEqual([call[1] for call in client.calls], ["all", "all", "all", "raw", "all", "raw"])
+                self.assertEqual(
+                    [call[2] for call in client.calls[-3:-1]], [timestamp("2016-01-01T00:00:00Z")] * 2
+                )
                 expected = transform(revised, timestamp("2016-01-01T00:00:00Z"), timestamp(end + "T00:00:00Z"))
                 self.assertTrue(
                     all(rows == expected for rows in read_pricing_views(self.store, "GOOG").values())
@@ -297,7 +308,7 @@ class PricingDownloadTests(unittest.TestCase):
                 with patch.object(client, "fetch", side_effect=forbidden):
                     result = download_pricing(self.store, "GOOG", f"2026-10-{15 + offset:02d}", client=client)
                 self.assertFalse(result["changed"])
-                self.assertEqual(len(client.calls), 4)
+                self.assertEqual([call[1] for call in client.calls], ["all", "all", "all", "raw", "all"])
 
     def test_short_history_uses_first_request_and_one_nonoverlapping_tail_request(self):
         rows = [bar(f"2026-10-{day:02d}") for day in (1, 2, 5, 6, 7, 8, 9, 12, 13)]
@@ -333,7 +344,10 @@ class PricingDownloadTests(unittest.TestCase):
         client, result = self.run_download("2026-10-16", bars=updated)
         self.assertEqual(result["mode"], "update")
         self.assertEqual(client.calls[1][2], timestamp("2025-12-31T05:00:00Z"))
-        self.assertEqual(client.calls[1][3], timestamp("2026-10-15T04:00:00Z"))
+        self.assertEqual(client.calls[1][3], timestamp("2026-01-03T05:00:00Z"))
+        self.assertEqual(
+            client.calls[3][2:4], (timestamp("2026-10-14T04:00:00Z"), timestamp("2026-10-15T04:00:00Z"))
+        )
 
     def test_empty_active_month_uses_year_or_completed_endpoints(self):
         for offset, rows in enumerate((self.bars[:-1], self.bars[:2])):
@@ -342,7 +356,7 @@ class PricingDownloadTests(unittest.TestCase):
                 client, result = self.run_download(f"2026-10-{15 + offset:02d}", bars=rows)
                 self.assertEqual(result["consistency_check"], "matched")
                 self.assertEqual(client.calls[1][2].date(), timestamp(rows[1]["t"]).date())
-                self.assertEqual(client.calls[1][3].date(), timestamp(rows[-1]["t"]).date() + timedelta(days=1))
+                self.assertEqual(client.calls[-3][3].date(), timestamp(rows[-1]["t"]).date() + timedelta(days=1))
 
     def test_missing_endpoint_fails_without_replacing_accepted_history(self):
         self.run_download()
@@ -368,8 +382,7 @@ class PricingDownloadTests(unittest.TestCase):
             client.calls.clear()
             result = download_pricing(self.store, "GOOG", "2026-10-15", client=client)
         self.assertEqual(result["mode"], "update")
-        self.assertEqual(len(client.calls), 4)
-        self.assertEqual([call[1] for call in client.calls[:2]], ["all", "all"])
+        self.assertEqual([call[1] for call in client.calls], ["all", "all", "all", "raw", "all"])
         self.assertEqual(len(read_pricing_views(self.store, "GOOG")["dividend"]), len(self.bars) - 1)
 
     def test_exact_numeric_equality_does_not_depend_on_json_spelling(self):

@@ -179,7 +179,8 @@ class RetainedBatchTests(unittest.TestCase):
                 return {"bars": {"OLD": [self.old[0]]}}
             return self.page(params)
 
-        def route(symbol, day, source_generation):
+        def route(symbol, day, source_generation, asof):
+            self.assertEqual(asof, "2026-10-17")
             self.assertEqual((symbol, day, source_generation), ("AAA", "2016-01-04", generation))
             return {
                 "symbol": "OLD",
@@ -231,7 +232,8 @@ class RetainedBatchTests(unittest.TestCase):
                         return {"bars": {"OLD": [changed]}}
                     return self.page(params)
 
-                def route(symbol, day, source_generation):
+                def route(symbol, day, source_generation, asof):
+                    self.assertEqual(asof, "2026-10-17")
                     self.assertEqual((symbol, source_generation), ("AAA", generation))
                     return {
                         "symbol": "OLD",

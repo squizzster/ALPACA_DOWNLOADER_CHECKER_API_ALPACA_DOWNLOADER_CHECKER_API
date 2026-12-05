@@ -5,6 +5,14 @@ from pathlib import Path
 
 from libs.common.debug_trace import event
 
+from .endpoints import EndpointSelection
+
+
+@dataclass(frozen=True)
+class MappingAppendApproval:
+    selection: EndpointSelection | None
+    observed_empty: bool
+
 
 @dataclass(frozen=True)
 class PublicationAcceptance:
@@ -99,6 +107,16 @@ def accept_full_publication(context, source, generation, endpoints):
     """
     accepted = FullPublicationAcceptance(**_publication_fields(context, source, generation, endpoints))
     context.full_publications[accepted.symbol] = accepted
+    if accepted.acquisition_fingerprint:
+        context.endpoint_selections[accepted.symbol] = EndpointSelection(
+            str(accepted.store),
+            accepted.symbol,
+            generation,
+            accepted.end_exclusive,
+            accepted.asof,
+            tuple((name, tuple(rows)) for name, rows in endpoints.items()),
+            tail_all=accepted.tail_all,
+        )
     event(
         "pricing_full_publication_accepted",
         symbol=accepted.symbol,

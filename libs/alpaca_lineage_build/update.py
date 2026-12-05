@@ -246,6 +246,7 @@ def update_everything(
                     context=context,
                     progress=progress,
                     pricing_handoff=publications,
+                    restricted_history=snapshot.get("restricted_history", ()),
                     on_pricing=(
                         (lambda pricing_stage, values: progress("lineage_dependency_" + pricing_stage, values))
                         if progress

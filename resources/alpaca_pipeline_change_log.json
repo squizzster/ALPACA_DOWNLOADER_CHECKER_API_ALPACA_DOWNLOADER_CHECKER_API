@@ -84,5 +84,10 @@
     "modifications": [
       "Transport all registered generic row rules selected by the canonical policy without recompilation or accepting caller-authored executables."
     ]
+  },
+  {
+    "modifications": [
+      "Carry the selected pricing and lineage generations for completed off-summary checks that use a successor ticker, preserving their scope across standalone stages."
+    ]
   }
 ]

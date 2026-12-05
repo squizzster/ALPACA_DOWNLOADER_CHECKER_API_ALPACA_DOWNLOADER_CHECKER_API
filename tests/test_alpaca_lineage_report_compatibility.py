@@ -29,6 +29,13 @@ def historical_bindings():
             "debug": 29,
             "policy_lab": 29,
             "correlation_runtime": 116,
+            "lineage_runtime": 140,
+            "membership_refinement": producer,
+        },
+        {
+            "debug": 29,
+            "policy_lab": 29,
+            "correlation_runtime": 116,
             "lineage_runtime": 139,
             "membership_refinement": producer,
         },

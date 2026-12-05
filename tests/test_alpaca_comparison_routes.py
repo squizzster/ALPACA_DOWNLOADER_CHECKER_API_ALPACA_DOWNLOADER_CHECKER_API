@@ -13,11 +13,13 @@ from test_alpaca_end_of_day_api import NativeCase
 from test_alpaca_lineage_build import IdentityClient, asset
 from test_alpaca_live_check import bar, entry, snapshot
 
+from libs.alpaca_lineage_build import comparison_routes as routes
 from libs.alpaca_lineage_build import storage as lineage_storage
 from libs.alpaca_lineage_build.comparison_routes import (
     dated_route_selector,
     dated_routes,
     historical_route,
+    route_selector,
     selected_route_source,
 )
 from libs.alpaca_lineage_build.pipeline import run_lineage
@@ -117,7 +119,175 @@ def retired_receipt():
     }
 
 
+def successor_receipt():
+    value = retired_receipt()
+    value["pricing_request"] = {
+        "symbol": "MID",
+        "history_start": "2018-01-01T00:00:00Z",
+        "start": "2026-10-01T00:00:00Z",
+        "end_exclusive": "2026-10-15T00:00:00Z",
+        "asof": "2026-10-15",
+    }
+    value["identity_memberships"][0]["member_alpaca_asset_ids"].append("former")
+    predecessor, successor = value["evidence"]["symbol_changes"]
+    predecessor.update(old_cusip="unlike", new_cusip="earlier", process_date="2023-09-11")
+    successor["process_date"] = "2026-10-15"
+    value["evidence"]["asset_lookups"] = [
+        {
+            "lookup_kind": kind,
+            "lookup": label,
+            "found": True,
+            "outcome": "found",
+            "http_status": 200,
+            "asset": {"id": "uuid", "symbol": canonical, "class": "us_equity", "status": "active"},
+        }
+        for kind, label, canonical in (
+            ("symbol", "MID", "MID"),
+            ("symbol", "CURRENT", "CURRENT"),
+            ("cusip", "cusip", "CURRENT"),
+        )
+    ]
+    return value
+
+
 class ComparisonRouteTests(unittest.TestCase):
+    def test_old_source_missing_first_uses_successor_at_original_mapping_with_literal_prices(self):
+        first = bar("2019-06-03")
+        value = successor_receipt()
+        generation = value["source_sha256"]
+        member = {**entry("MID"), "first_all": [str(first[k]) for k in FIELDS], "source_sha256": generation}
+        index = {"symbols": {"MID": {"source_sha256": generation, "sha256": "lineage"}}}
+        select = route_selector(None, index)
+        calls = []
+
+        def fetch(params):
+            key = (params["symbols"], params["start"][:10], params["asof"], params["adjustment"])
+            self.assertNotIn(key, calls)
+            calls.append(key)
+            rows = {
+                ("MID", "2019-06-03", "2026-10-15", "all"): [],
+                ("MID", "2026-10-14", "2026-10-15", "all"): [bar()],
+                ("CURRENT", "2019-06-03", "2026-10-15", "all"): [first],
+            }[key]
+            return {"bars": {params["symbols"]: rows}}
+
+        def missing(source, day):
+            return select(source["symbol"], day, source["source_sha256"], source["asof"])
+
+        with patch.object(lineage_storage, "read_receipt", return_value=value) as read:
+            result = live_check.verify(snapshot(member), fetch, missing_route=missing)
+        self.assertEqual(result["matched"], ["MID"])
+        self.assertEqual(len(calls), 3)
+        read.assert_called_once_with(None, "MID", index)
+        self.assertEqual(
+            result["mapped_endpoints"],
+            [
+                {
+                    "symbol": "MID",
+                    "mapped_symbol": "CURRENT",
+                    "asof": "2026-10-15",
+                    "owner": "public",
+                    "asset_id": "uuid",
+                    "lineage_generation": "lineage",
+                    "endpoint": "first",
+                    "session": "2019-06-03",
+                }
+            ],
+        )
+
+    def test_successor_is_bound_to_source_span_mapping_generations_and_next_rename(self):
+        value = successor_receipt()
+        request = value["pricing_request"]
+        request.update(asof="2026-10-19", end_exclusive="2026-10-19T00:00:00Z")
+        change = {
+            **value["evidence"]["symbol_changes"][-1],
+            "old_symbol": "CURRENT",
+            "new_symbol": "LATER",
+            "process_date": "2026-10-20",
+        }
+        value["evidence"]["symbol_changes"].append(change)
+        index = {"symbols": {"MID": {"source_sha256": "generation", "sha256": "lineage"}}}
+        select = route_selector(None, index)
+        with (
+            patch.object(lineage_storage, "read_receipt", return_value=value) as read,
+            patch(
+                "libs.alpaca_lineage_build.comparison_routes._successor_scope", wraps=routes._successor_scope
+            ) as scope,
+        ):
+            self.assertIsNone(select("MID", "2019-06-03", "other", request["asof"]))
+            read.assert_not_called()
+            for day in ("2019-06-03", "2026-10-14"):
+                self.assertEqual(select("MID", day, "generation", request["asof"])["asof"], "2026-10-19")
+            self.assertEqual(scope.call_count, 1, "the same receipt and mapping selected its successor twice")
+            for day, mapping in (
+                ("2017-10-03", "2026-10-19"),
+                ("2026-10-15", "2026-10-19"),
+                ("2019-06-03", "2026-10-14"),
+                ("2019-06-03", "2026-10-20"),
+            ):
+                self.assertIsNone(select("MID", day, "generation", mapping))
+            read.assert_called_once()
+        request.update(asof="2026-10-20", end_exclusive="2026-10-20T00:00:00Z")
+        for old, new in (("CURRENT", "LATER"), ("ANOTHER", "MID"), ("ANOTHER", "CURRENT")):
+            with self.subTest(later=(old, new)):
+                change.update(old_symbol=old, new_symbol=new)
+                select = route_selector(None, index)
+                with patch.object(lineage_storage, "read_receipt", return_value=value):
+                    self.assertIsNone(select("MID", "2019-06-03", "generation", request["asof"]))
+
+    def test_successor_requires_unique_owner_and_corroborated_exact_identifier_lookups(self):
+        mutations = {
+            "unlike rename": lambda value: value["evidence"]["symbol_changes"][-1].update(new_cusip="other"),
+            "two outgoing renames": lambda value: value["evidence"]["symbol_changes"].append(
+                {**value["evidence"]["symbol_changes"][-1], "new_symbol": "ANOTHER"}
+            ),
+            "missing old lookup": lambda value: value["evidence"]["asset_lookups"].pop(0),
+            "failed successor lookup": lambda value: value["evidence"]["asset_lookups"][1].update(found=False),
+            "foreign exact successor": lambda value: value["evidence"]["asset_lookups"][1]["asset"].update(
+                id="other"
+            ),
+            "foreign cusip": lambda value: value["evidence"]["asset_lookups"][2]["asset"].update(id="other"),
+            "cusip still names old ticker": lambda value: value["evidence"]["asset_lookups"][2]["asset"].update(
+                symbol="MID"
+            ),
+            "missing successor membership": lambda value: value["identity_memberships"][0][
+                "member_tickers"
+            ].remove("CURRENT"),
+            "reused successor": lambda value: value["identity_memberships"].append(
+                {"security_id": "other", "member_alpaca_asset_ids": ["foreign"], "member_tickers": ["CURRENT"]}
+            ),
+            "earlier foreign occupation of successor": lambda value: value["evidence"]["symbol_changes"].append(
+                {**value["evidence"]["symbol_changes"][0], "old_symbol": "CURRENT", "new_symbol": "OTHER"}
+            ),
+            "changed receipt generation": lambda value: value.update(source_sha256="stale"),
+            "mapping outside published coverage": lambda value: value["pricing_request"].update(
+                end_exclusive="2026-10-14T00:00:00Z"
+            ),
+            "source mapping differs": lambda value: value["pricing_request"].update(asof="2026-10-14"),
+        }
+        for reason, mutate in mutations.items():
+            with self.subTest(reason=reason):
+                value = successor_receipt()
+                mutate(value)
+                index = {"symbols": {"MID": {"source_sha256": "generation", "sha256": "lineage"}}}
+                with patch.object(lineage_storage, "read_receipt", return_value=value):
+                    self.assertIsNone(
+                        route_selector(None, index)("MID", "2019-06-03", "generation", "2026-10-15")
+                    )
+
+    def test_changed_lineage_selector_at_same_pricing_generation_reselects_missing_route(self):
+        first = successor_receipt()
+        changed = copy.deepcopy(first)
+        changed["evidence"]["symbol_changes"][-1]["new_cusip"] = "foreign"
+        index = {"symbols": {"MID": {"source_sha256": "generation", "sha256": "initial-lineage"}}}
+        select = route_selector(None, index)
+        with patch.object(lineage_storage, "read_receipt", side_effect=[first, changed]) as read:
+            route = select("MID", "2019-06-03", "generation", "2026-10-15")
+            self.assertEqual(route["lineage_generation"], "initial-lineage")
+            index["symbols"]["MID"] = {**index["symbols"]["MID"], "sha256": "changed-lineage"}
+            self.assertIsNone(select("MID", "2019-06-03", "generation", "2026-10-15"))
+            self.assertEqual(read.call_count, 2)
+
     def test_closed_scope_survives_only_a_mapping_preserving_pricing_descendant(self):
         symbol = "REUSED"
         old, new, lineage = ("a" * 64, "c" * 64, "d" * 64)
@@ -542,9 +712,10 @@ class ComparisonRouteTests(unittest.TestCase):
 
 
 class PublishedComparisonRouteTests(NativeCase):
-    def test_native_renamed_receipt_supplies_route_without_assignment_or_price_reads(self):
+    def publish_renamed_pair(self, *, old_status="active"):
         self.add_symbol("OTHER")
         current = asset("OTHER")
+        old = {**current, "symbol": "TEST", "status": old_status}
         action = {
             "action_type": "name_change",
             "id": "rename",
@@ -554,13 +725,13 @@ class PublishedComparisonRouteTests(NativeCase):
             "old_cusip": "111111111",
             "new_cusip": "111111111",
         }
-        result = run_lineage(
-            self.store,
-            ["TEST", "OTHER"],
-            refresh=True,
-            identity_client=IdentityClient({"TEST": current, "OTHER": current, "111111111": current}, [action]),
-        )
+        identity = IdentityClient({"TEST": old, "OTHER": current, "111111111": current}, [action])
+        result = run_lineage(self.store, ["TEST", "OTHER"], refresh=True, identity_client=identity)
         self.assertEqual(result["failed"], 0, result)
+        return identity
+
+    def test_native_renamed_receipt_supplies_route_without_assignment_or_price_reads(self):
+        self.publish_renamed_pair()
         index = lineage_storage.read_index(self.root)
         value = lineage_storage.read_receipt(self.root, "OTHER", index)
         with patch.object(
@@ -570,3 +741,131 @@ class PublishedComparisonRouteTests(NativeCase):
         self.assertIsNotNone(route, value)
         self.assertEqual(route["symbol"], "TEST")
         self.assertEqual(route["asof"], "2026-10-01")
+        old = index["symbols"]["TEST"]
+        route = route_selector(self.root, index)("TEST", "2026-10-01", old["source_sha256"], "2026-10-14")
+        self.assertEqual(
+            (route["symbol"], route["asof"], route["lineage_generation"]), ("OTHER", "2026-10-14", old["sha256"])
+        )
+
+    def test_standalone_check_and_refresh_consume_the_mapped_row_and_withhold_changed_history(self):
+        from libs.alpaca_cli import main
+        from libs.alpaca_lineage_build import refresh
+        from libs.alpaca_lineage_build.check_summary import rebuild
+        from libs.alpaca_lineage_build.universe_update import rebuild_universe
+        from libs.alpaca_pricing_download.contract import timestamp
+        from libs.alpaca_pricing_download.http import BarsClient
+
+        identity = self.publish_renamed_pair()
+        rebuild(self.store)
+        rebuild_universe(self.store)
+        client = BarsClient("test", "test")
+        for command in ("check", "refresh", "changed"):
+            with self.subTest(command=command):
+                calls = []
+
+                def page(params):
+                    name, start, end = params["symbols"], params["start"], params["end"]
+                    self.assertEqual((params["adjustment"], params["asof"]), ("all", "2026-10-14"))
+                    self.assertNotIn((name, start, end), calls)
+                    calls.append((name, start, end))
+                    rows = [
+                        row for row in self.bars if timestamp(start) <= timestamp(row["t"]) <= timestamp(end)
+                    ]
+                    if name == "TEST":
+                        rows = [r for r in rows if r != self.bars[0]]
+                    else:
+                        self.assertEqual((name, rows), ("OTHER", [self.bars[0]]))
+                        if command == "changed":
+                            rows = [{**self.bars[0], "v": 42}]
+                    return {"bars": {name: rows}}
+
+                with patch.object(client, "_get", side_effect=page):
+                    if command == "check":
+                        output = io.StringIO()
+                        with (
+                            patch("libs.alpaca_cli.clients", return_value=(client, identity)),
+                            redirect_stdout(output),
+                            redirect_stderr(io.StringIO()),
+                        ):
+                            self.assertEqual(
+                                main(["pricing", "check", "--store", str(self.store), "--symbol", "TEST"]), 0
+                            )
+                        self.assertEqual(json.loads(output.getvalue())["matched"], ["TEST"])
+                    else:
+                        with patch(
+                            "libs.alpaca_pricing_download.refresh.download_pricing",
+                            side_effect=AssertionError("unapproved correction"),
+                        ):
+                            result = refresh.refresh_existing(
+                                self.store,
+                                pricing_client=client,
+                                identity_client=identity,
+                                symbols={"TEST"},
+                                end_date="2026-10-14",
+                            )
+                        self.assertEqual(result["complete"], command == "refresh")
+                        if command == "changed":
+                            self.assertIn("route-aware correction", result["check"]["failures"][0]["reason"])
+                        else:
+                            self.assertEqual(result["check"]["stats"]["matched"], 1)
+                self.assertEqual([name for name, _, _ in calls], ["TEST", "TEST", "OTHER"])
+
+    def test_off_summary_required_check_binds_its_recovered_observation_to_lineage(self):
+        from libs.alpaca_lineage_build import refresh
+        from libs.alpaca_lineage_build.check_summary import rebuild
+        from libs.alpaca_lineage_build.context import accept_context
+        from libs.alpaca_lineage_build.universe_update import rebuild_universe
+        from libs.alpaca_lineage_build.work_contract import WorkPolicy, obligation
+        from libs.alpaca_pipeline.codec import Decoder, Encoder
+        from libs.alpaca_pipeline.state import export_state, import_state
+        from libs.alpaca_pricing_download.contract import timestamp
+        from libs.alpaca_pricing_download.http import BarsClient
+
+        self.publish_renamed_pair(old_status="inactive")
+        rebuild(self.store)
+        rebuild_universe(self.store)
+        context = accept_context(self.store)
+        self.assertNotIn("TEST", [e["symbol"] for e in context.select_summary()["entries"]])
+        index = context.select_index(self.root)
+        work = {"TEST": obligation({"required_history_check": True, "end_exclusive": "2026-10-14"})}
+        policy = WorkPolicy(self.store, index, work, [], "2026-10-14", context=context)
+        client = BarsClient("test", "test")
+        calls = []
+
+        def page(params):
+            name = params["symbols"]
+            calls.append((name, params["start"], params["end"], params["asof"], params["adjustment"]))
+            rows = [
+                row
+                for row in self.bars
+                if timestamp(params["start"]) <= timestamp(row["t"]) <= timestamp(params["end"])
+            ]
+            if name == "TEST":
+                rows = [r for r in rows if r != self.bars[0]]
+            else:
+                self.assertEqual((name, rows), ("OTHER", [self.bars[0]]))
+            return {"bars": {name: rows}}
+
+        with patch.object(client, "_get", side_effect=page):
+            checked = refresh.refresh_required_history(
+                self.store, pricing_client=client, work_policy=policy, end_date="2026-10-14", context=context
+            )
+        self.assertEqual(checked["checked"], ["TEST"])
+        self.assertEqual([name for name, *_ in calls], ["TEST", "TEST", "OTHER"])
+        self.assertTrue(all((asof, adjustment) == ("2026-10-14", "all") for *_, asof, adjustment in calls))
+        selected = index["symbols"]["TEST"]
+        encoder = Encoder()
+        state = export_state(context, policy, encoder.encode)
+        document, objects = json.loads(json.dumps([state, encoder.objects]))
+        _, restored = import_state(self.store, document, Decoder(objects).decode)
+        for held in (policy, restored):
+            self.assertTrue(held.history_approval("TEST", selected["source_sha256"], selected))
+            self.assertFalse(held.history_approval("TEST", "changed-pricing", selected))
+            self.assertFalse(
+                held.history_approval("TEST", selected["source_sha256"], {**selected, "sha256": "changed"})
+            )
+            self.assertEqual(held.approved_history_generation("TEST", selected), selected["source_sha256"])
+        with patch.object(client, "_get", side_effect=AssertionError("completed check repeated")):
+            refresh.refresh_required_history(
+                self.store, pricing_client=client, work_policy=policy, end_date="2026-10-14", context=context
+            )

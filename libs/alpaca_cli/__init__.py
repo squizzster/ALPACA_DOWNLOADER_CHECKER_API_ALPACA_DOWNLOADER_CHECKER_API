@@ -25,7 +25,7 @@ from libs.common.work_scope import UnexpectedStoreWork
 
 from .registry_commit import commit_registry
 
-VERSION = 56
+VERSION = 57
 REPOSITORY = Path(__file__).resolve().parents[2]
 # CLI defaults live here; acquisition consumes the parsed store and worker count.
 DEFAULT_STORE = REPOSITORY / "data_pricing"
@@ -890,7 +890,11 @@ def dispatch(args):
         pricing, identity = clients()
         selected = symbols(args)
         if operation == "check":
-            from libs.alpaca_lineage_build.comparison_routes import dated_routes, selected_route_source
+            from libs.alpaca_lineage_build.comparison_routes import (
+                dated_routes,
+                missing_summary_route,
+                selected_route_source,
+            )
             from libs.alpaca_pricing_download.check_summary import assert_current, read_snapshot
             from libs.alpaca_pricing_download.live_check import verify
 
@@ -909,6 +913,7 @@ def dispatch(args):
                 pricing._get,
                 batch_size=args.batch_size,
                 progress=count_callback(reporter, "pricing_check", "symbols"),
+                missing_route=missing_summary_route(Path(args.store) / "end_of_day/lineage", policy.index),
                 dated_routes=dated_routes(
                     policy.index,
                     snapshot["entries"],

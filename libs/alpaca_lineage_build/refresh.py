@@ -21,11 +21,11 @@ from libs.alpaca_pricing_download.storage import regular_path
 from libs.common.debug_trace import event, span, traced
 
 from . import covered_history, storage
-from .comparison_routes import assert_current_dated_routes, dated_route_selector
+from .comparison_routes import assert_current_dated_routes, dated_route_selector, route_selector
 from .completed_corrections import covers_selected_advance
 from .context import HistoryScope, accept_context, recover_and_accept_correlation_policy
 from .pipeline import run_lineage
-from .selection import pricing_group_keys
+from .selection import pricing_group_keys, published_group
 from .work_contract import acquisition_fingerprint, correction_satisfied
 
 
@@ -46,6 +46,7 @@ def refresh_required_history(store, *, pricing_client, work_policy, end_date, co
     summarized = {entry["symbol"] for entry in context.select_summary()["entries"]}
     prepared, recovered, checked = [], [], {}
     select_dated = dated_route_selector(work_policy.index, work=work_policy.work)
+    select_missing = route_selector(context.accept_store().root, work_policy.index)
     for symbol, item in list(work_policy.work.items()):
         if symbol in summarized or not item.get("required_history_check") or not work_policy.allowed({symbol}):
             continue
@@ -70,6 +71,7 @@ def refresh_required_history(store, *, pricing_client, work_policy, end_date, co
                 indexed_generation=indexed.get("source_sha256"),
                 lineage_generation=indexed.get("sha256"),
                 dated_route=select_dated,
+                missing_route=select_missing,
             )
         except (RuntimeError, OSError, ValueError) as error:
             work_policy.fail({symbol}, error, stage="history_check")
@@ -82,6 +84,8 @@ def refresh_required_history(store, *, pricing_client, work_policy, end_date, co
             prepared.append(selected)
         else:
             checked[symbol] = selected["source_sha256"]
+            if selected.get("lineage_generation"):
+                checked[symbol] = selected["source_sha256"], selected["lineage_generation"]
     prepared = [item for item in prepared if work_policy.allowed({item["symbol"]})]
     work_policy.require_correction([item for item in prepared if not item.get("completed_correction")])
     replaced = (
@@ -141,6 +145,10 @@ def refresh_existing(
     pricing = {"results": [], "failed": 0, "requests": {}}
     lineage = {"results": [], "failed": 0}
     beyond, restricted = set(), set()
+    check_failures = {}
+    discovered_restrictions = set()
+    blocked_groups = set()
+    restriction_sources, restriction_revision = set(), None
     snapshot = context.select_summary()
     with storage.publication_lock(context.accept_store().root):
         selected_index = context.select_index(context.accept_store().root)
@@ -149,13 +157,44 @@ def refresh_existing(
         (entry["symbol"], entry["source_sha256"]) for entry in snapshot["entries"] if entry.get("source_sha256")
     )
 
+    def select_restrictions(index):
+        nonlocal restriction_sources, restriction_revision
+        failed = (
+            work_policy.blocked if work_policy is not None else check_failures.keys() | discovered_restrictions
+        )
+        if not failed and not blocked_groups:
+            return
+        revision = work_policy.graph.revision if work_policy is not None else index.get("projection_state")
+        if restriction_sources == failed and restriction_revision == revision:
+            return
+        restriction_sources, restriction_revision = set(failed), revision
+        blocked_groups.clear()
+        for symbol in failed:
+            if work_policy is None:
+                # The compact lineage selector publishes this source's entire
+                # group. A standalone check has no additional workflow links.
+                blocked_groups.update(published_group(index, symbol))
+            elif symbol not in blocked_groups:
+                blocked_groups.update(work_policy.graph.closure({symbol}))
+
+    select_restrictions(selected_index)
+
     def in_scope(entry):
         return (
             (symbols is None or entry["symbol"] in symbols)
             and entry["symbol"] not in excluded_symbols
             and (not end_date or entry["end_exclusive"][:10] <= end_date)
-            and (work_policy is None or work_policy.allowed({entry["symbol"]}))
+            and entry["symbol"] not in blocked_groups
         )
+
+    def fail_check(symbols, detail):
+        selected = sorted({symbol for symbol in symbols if symbol not in check_failures})
+        if not selected:
+            return
+        for symbol in selected:
+            check_failures[symbol] = {"symbol": symbol, **detail}
+        if work_policy is not None:
+            work_policy.fail(selected, detail, stage="history_check")
 
     def requested_scope(symbol, *, producer=None):
         if producer is not None:
@@ -289,8 +328,14 @@ def refresh_existing(
                     route_generation is None
                     or selected_index["symbols"].get(symbol, {}).get("sha256") == route_generation
                 ):
-                    compared[symbol] = comparison[2]
-                    compared_scopes[symbol] = scope
+                    if len(comparison) > 4:
+                        # The mapped comparison is complete, but this correction
+                        # owner cannot publish it under the literal source label.
+                        fail_check([symbol], comparison[4])
+                    else:
+                        compared[symbol] = comparison[2]
+                        compared_scopes[symbol] = scope
+        select_restrictions(selected_index)
 
     def reconcile_publications(publications):
         value = run_lineage(
@@ -306,9 +351,15 @@ def refresh_existing(
             progress=progress,
             on_pricing=progress,
             pricing_handoff=publications,
+            restricted_history=blocked_groups if work_policy is None else (),
         )
         lineage["results"].extend(value["results"])
         lineage["failed"] += value["failed"]
+        for item in value["results"]:
+            if item.get("blocked_group_symbols"):
+                discovered_restrictions.update(item["affected"])
+                restricted.update(item["affected"])
+        select_restrictions(selected_index)
         return {
             symbol: generation
             for item in value["results"]
@@ -422,6 +473,9 @@ def refresh_existing(
         return selected
 
     def accept_publication_snapshot(ready, index):
+        nonlocal selected_index
+        selected_index = index
+        select_restrictions(index)
         current = {entry["symbol"]: entry for entry in ready["entries"]}
         current_generations = {s: item["source_sha256"] for s, item in index["symbols"].items()}
         current_generations.update(
@@ -514,7 +568,7 @@ def refresh_existing(
                 continue
             if symbol in excluded_symbols:
                 continue
-            if work_policy is not None and not work_policy.allowed({symbol}):
+            if symbol in blocked_groups:
                 restricted.add(symbol)
                 continue
             repair_sources[symbol] = item
@@ -549,6 +603,7 @@ def refresh_existing(
     for _ in range(100):
         if pricing["failed"] or lineage["failed"]:
             break
+        select_restrictions(selected_index)
         candidates = []
         for entry in snapshot["entries"]:
             symbol = entry["symbol"]
@@ -564,7 +619,7 @@ def refresh_existing(
                 continue
             if end_date and entry["end_exclusive"][:10] > end_date:
                 beyond.add(symbol)
-            elif work_policy is not None and not work_policy.allowed({symbol}):
+            elif symbol in blocked_groups:
                 restricted.add(symbol)
             elif verified.get(symbol) != entry:
                 candidates.append(entry)
@@ -762,17 +817,12 @@ def refresh_existing(
         # DO NOT reopen ticker histories to re-prove the stored baseline here.
         selected_scopes = {entry["symbol"]: requested_scope(entry["symbol"]) for entry in candidates}
         with span("live_history_check", symbols=len(selected_snapshot["entries"])) as check_trace:
-            from .comparison_routes import dated_routes, route_selector, selected_route_source
-
-            select_route = route_selector(context.accept_store().root, selected_index)
-
-            def missing_route(entry, day):
-                return select_route(entry["symbol"], day, entry["source_sha256"])
+            from .comparison_routes import dated_routes, missing_summary_route, selected_route_source
 
             handoff = verify(
                 selected_snapshot,
                 pricing_client._get,
-                missing_route=missing_route,
+                missing_route=missing_summary_route(context.accept_store().root, selected_index),
                 dated_routes=dated_routes(
                     selected_index,
                     selected_snapshot["entries"],
@@ -849,6 +899,30 @@ def refresh_existing(
         for entry in candidates:
             symbol = entry["symbol"]
             generation = selected_sources.get(symbol, accepted_generations.get(symbol))
+            if symbol in routed_differences:
+                decision = HistoryComparison(**handoff["comparisons"][symbol])
+                route = routed_generations[symbol]
+                detail = {
+                    "reason": "mapped retained-history difference requires route-aware correction",
+                    "source_sha256": generation,
+                    "lineage_generation": route,
+                    "decision": decision.decision,
+                }
+                event(
+                    "mapped_history_difference_unhandled",
+                    symbol=symbol,
+                    decision=decision.decision,
+                    lineage_generation=route,
+                )
+                if generation is not None:
+                    context.cache_history(
+                        "comparison",
+                        symbol,
+                        (dict(entry), generation, decision, route, detail),
+                        selected_scopes[symbol],
+                    )
+                fail_check([symbol], detail)
+                continue
             if symbol in completed:
                 event(
                     "history_comparison",
@@ -920,49 +994,33 @@ def refresh_existing(
                 "checked",
                 {**handoff["stats"], "requests": handoff["requests"], "seconds": handoff["live_seconds"]},
             )
-        if routed_differences:
-            for symbol in sorted(routed_differences):
-                event(
-                    "mapped_history_difference_unhandled",
-                    symbol=symbol,
-                    decision=handoff["comparisons"][symbol]["decision"],
-                    lineage_generation=routed_generations[symbol],
-                )
-                if work_policy is not None:
-                    work_policy.fail(
-                        {symbol},
-                        DownloadError(
-                            f"{symbol}: mapped retained-history difference requires route-aware correction"
-                        ),
-                        stage="history_check",
-                    )
-            error = DownloadError(
-                "mapped retained-history difference requires route-aware correction; no replacements started"
+        for failure in handoff["failures"]:
+            fail_check(failure["symbols"], failure)
+        missing_endpoints = {}
+        for endpoint in handoff["missing_endpoints"]:
+            missing_endpoints.setdefault(endpoint["symbol"], []).append(endpoint)
+        for symbol in handoff["missing"]:
+            fail_check(
+                [symbol],
+                {
+                    "reason": "missing live comparison bar",
+                    "source_sha256": selected_sources.get(symbol, accepted_generations.get(symbol)),
+                    "missing_endpoints": missing_endpoints.get(symbol, []),
+                },
             )
-            error.work_failure_recorded = work_policy is not None
-            raise error
-        if not handoff["complete"]:
-            if work_policy is not None:
-                for failure in handoff["failures"]:
-                    work_policy.fail(failure["symbols"], failure, stage="history_check")
-                for symbol in handoff["missing"]:
-                    work_policy.fail(
-                        [symbol],
-                        {
-                            "reason": "missing live comparison bar",
-                            "source_sha256": selected_sources.get(symbol, accepted_generations.get(symbol)),
-                            "missing_endpoints": [
-                                item for item in handoff["missing_endpoints"] if item["symbol"] == symbol
-                            ],
-                        },
-                        stage="history_check",
-                    )
-            error = DownloadError(
-                f"live check incomplete: {handoff['stats']['missing']} missing, "
-                f"{handoff['stats']['failed']} failed; no replacements started"
-            )
-            error.work_failure_recorded = work_policy is not None
-            raise error
+        select_restrictions(selected_index)
+        if blocked_groups:
+            # A failed source restricts its complete group. All independent
+            # decisions retain their selected generation, observations and scope.
+            selected = []
+            for entry in candidates:
+                if entry["symbol"] not in blocked_groups:
+                    selected.append(entry)
+                else:
+                    restricted.add(entry["symbol"])
+            candidates = selected
+            if not candidates:
+                break
         differing = {
             entry["symbol"]
             for entry in candidates
@@ -1026,7 +1084,9 @@ def refresh_existing(
             work_policy.require_correction([item for item in prepared if not item.get("completed_correction")])
         assert_current(store, snapshot["token"])
         recovered_results = [
-            recovered[symbol] for symbol in sorted(completed_corrections - session_completed - differing)
+            recovered[symbol]
+            for symbol in sorted(completed_corrections - session_completed - differing)
+            if symbol not in blocked_groups
         ]
         selected = replace_and_reconcile(prepared, snapshot["token"], recovered=recovered_results)
         if pricing["failed"] or lineage["failed"]:
@@ -1125,7 +1185,7 @@ def refresh_existing(
                     ):
                         continue
                     context.cache_history("check", symbol, check, verified_scopes[symbol])
-    failed = pricing["failed"] + lineage["failed"] + int("error" in summary)
+    failed = len(check_failures) + pricing["failed"] + lineage["failed"] + int("error" in summary)
     approved_entries = (
         [e for e in ready["entries"] if in_scope(e) and verified.get(e["symbol"]) == e]
         if "error" not in summary
@@ -1136,6 +1196,7 @@ def refresh_existing(
             {
                 **ready,
                 "entries": approved_entries,
+                "restricted_history": frozenset(blocked_groups) if work_policy is None else (),
                 "approved_generations": generations,
                 "covered_publications": {
                     symbol: item
@@ -1160,10 +1221,11 @@ def refresh_existing(
         # A completed pricing replacement approves its generation even when
         # lineage removes the now-inactive symbol from the active summary.
         approved_symbols = {entry["symbol"] for entry in approved_entries}
+        select_restrictions(index)
         approved = {
             symbol: generation
             for symbol, generation in generations.items()
-            if work_policy.allowed({symbol})
+            if symbol not in blocked_groups
             and index["symbols"].get(symbol, {}).get("source_sha256") == generation
             and (
                 symbol in approved_symbols
@@ -1179,7 +1241,7 @@ def refresh_existing(
             for s in approved
             if s in work_policy.work
             and work_policy.work[s].get("required_history_check")
-            and work_policy.allowed({s})
+            and s not in blocked_groups
             and s not in work_policy.completed_decisions
         ]
         if on_ready is None and finish:
@@ -1217,7 +1279,12 @@ def refresh_existing(
     return {
         "complete": failed == 0,
         "failed": failed,
-        "check": {"stats": stats, "requests": requests, "seconds": sum(c["live_seconds"] for c in checks)},
+        "check": {
+            "stats": stats,
+            "requests": requests,
+            "seconds": sum(c["live_seconds"] for c in checks),
+            "failures": [check_failures[symbol] for symbol in sorted(check_failures)],
+        },
         "late_bar_check": late_bar_check,
         "pricing": pricing,
         "lineage": lineage,

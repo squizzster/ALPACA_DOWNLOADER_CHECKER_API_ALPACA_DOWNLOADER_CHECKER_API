@@ -27,6 +27,10 @@ def _read_work(value):
     from libs.alpaca_pricing_download.correction import validate_durable_observations
 
     item = json.loads(value)
+    if "mapping_advance" in item:
+        from .mapping_advances import validate
+
+        validate(item["mapping_advance"])
     if "covered_history" in item:
         from .covered_history import validate
 
@@ -364,6 +368,9 @@ def put_work_group(store, work):
             saved = accepted[symbol].get("covered_history")
             if saved and saved["obligation_id"] != accepted[symbol].get("obligation_id"):
                 accepted[symbol].pop("covered_history")
+            mapping = accepted[symbol].get("mapping_advance")
+            if mapping and mapping["obligation_id"] != accepted[symbol].get("obligation_id"):
+                accepted[symbol].pop("mapping_advance")
             connection.execute(
                 "INSERT OR REPLACE INTO work VALUES (?, ?)", (symbol, json.dumps(accepted[symbol]))
             )
@@ -561,6 +568,7 @@ def record_outcome(store, symbol, *, status, outcome, attempts=0, batch=None, ex
         finished_at_utc=now_utc(),
     )
     if status == "complete":
+        value.pop("mapping_advance", None)
         value.pop("covered_history", None)
         value.pop("retired_uuid_observation", None)
         released = value.pop("dependency_suffixes", {})
