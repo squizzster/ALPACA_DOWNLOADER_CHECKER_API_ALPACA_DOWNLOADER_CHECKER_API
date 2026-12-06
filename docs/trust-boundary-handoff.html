@@ -151,6 +151,16 @@ source digest, and installs the derived report last. The
 <a href="../cik_look_up_system/test_parquet_enrich.py">enrichment regressions</a> cover full active sections,
 ticker changes, ambiguity, numerical preservation, conflicting existing values, atomic nonpublication and
 generation rejection before a source Parquet read. This separate consumer does not close any engine finding.</p>
+<p>The offline <a href="../cik_look_up_system/README.md#filter-securities-in-an-enriched-parquet">historical
+NYSE/Nasdaq filter</a> consumes one completed enriched report or a completed count/membership selection.
+It assembles qualifying common-stock rows with a CIK regardless of current active status, preserving numerical
+values, row order and Arrow schema/metadata. Counted membership is carried without reopening its source report
+or rediscovering identities. Source generation metadata is checked before row assembly; only the new output is
+validated and hashed. A separate filtered report publishes last with no-clobber installation. Optional delivery
+hashes the new copy while writing and publishes the pair with mode 0444. No store, API or inference access is
+required. <a href="../cik_look_up_system/test_parquet_filter.py">Filter regressions</a> cover historical departed
+securities, renamed labels, dated exclusions, exact numerical/metadata preservation, carried membership,
+generation invalidation, interruption, no-overwrite and read-only delivery. No engine finding status changes.</p>
 <p><a href="../tests/test_alpaca_retained_scope_adapters.py">Retained scope adapter regressions</a> preserve
 known prepared fact envelopes without replaying accepted facts, reject unknown headers, and carry different
 source-local public components that share a UUID. Complete-group peer work retains applicable dated owners and

@@ -58,5 +58,10 @@
     "modifications": [
       "Carry one agreed non-null current CIK observation across matching dated ticker sections into each new metadata-export plan, retain no-CIK and conflicting sections as HTTP work, optimize maximum-coverage cohorts only over that unresolved scope, transactionally seed carried results into resumable execution, and preserve an explicit fresh all-query path."
     ]
+  },
+  {
+    "modifications": [
+      "Add an offline NYSE/Nasdaq common-stock-with-CIK Parquet filter covering active and inactive published histories, retaining accepted count membership, preserving numerical rows and Arrow metadata, publishing a separate no-clobber filtered report and optionally delivering a verified new copy with mode 0444."
+    ]
   }
 ]

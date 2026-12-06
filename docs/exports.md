@@ -252,8 +252,9 @@ observations. That optional producer preserves the native numerical source and o
 validation and publication contract. Operators producing a full new-generation artifact should use the single
 [update-to-audited-enrichment runbook](../cik_look_up_system/README.md#update-to-an-audited-enriched-bloodhound-publication),
 which binds the store update, metadata/CIK import, native report, derived report and both audits.
-The [filtering example](../cik_look_up_system/README.md#filter-securities-in-an-enriched-parquet) shows
-how to count distinct securities or select price rows by listing exchange, security type and CIK.
+The [historical common-stock export guide](../cik_look_up_system/README.md#filter-securities-in-an-enriched-parquet)
+owns the NYSE/Nasdaq selection, including inactive published histories, distinct-security counting,
+the reusable offline filter, its separate report and optional read-only delivery to `/tmp`.
 
 ## Bloodhound integrity audit
 

@@ -251,9 +251,61 @@ WHERE exchange IN ('XNAS', 'XNYS')
 ```
 
 For a single session, add `AND date = DATE 'YYYY-MM-DD'` using the trading date of interest.
-To export matching price rows, select all 18 columns with the same predicate and write them to a
-new file using the source Arrow schema and metadata. This keeps only the dates that qualify for
-each security. The full publication's report stays with the file whose checksum it records.
+
+To export the historical selection, run the offline script from the repository root:
+
+```bash
+bloodhound_app/.venv/bin/python -B cik_look_up_system/parquet_filter.py \
+  --bloodhound-report exports/<enriched-name>.parquet.report.json \
+  --output exports/bloodhound/<filtered-name>.parquet \
+  --copy-to /tmp
+```
+
+The script selects NYSE/Nasdaq (`XNYS`/`XNAS`) common-stock (`CS`) rows with a nonblank CIK.
+It applies no current-active, tradability or latest-session requirement, so inactive and delisted
+securities qualify on their historical evidence. Selection covers published online histories;
+unresolved or offline lineage is outside this export. It keeps only qualifying dates for each
+security, preserves numerical values, row order, all 18 columns and the source Arrow metadata,
+and counts distinct lineage series IDs rather than tickers or CIKs.
+
+One source stream constructs the filtered Parquet and its counts. The source report is accepted
+once; no source checksum audit, store reads, provider calls or lineage inference takes place.
+A previously completed `alpaca.filtered_parquet_count` selection can instead be supplied with
+`--count-selection <selection.json>`. This carries its source binding, criteria, identity membership
+and counts without reopening the source report or rediscovering membership. Source Parquet metadata
+must match the selected catalogue generation; an incompatible binding fails before row assembly.
+
+Consume the new file only after its adjacent `.parquet.report.json` publishes. This is a separate
+`cik.filtered_bloodhound` report recording selection, provenance, counts and the new output digest;
+the full source report remains with its original file. It is not a native full-catalogue conversion
+report for `audit bloodhound`. The producer checks its newly written schema and row count and hashes
+only its new output. No existing target can be overwritten. Ordinary failure rolls back partial
+publication; process termination can leave an unselected file without a report, requiring a new
+output path or explicit operator cleanup.
+
+`--copy-to` is optional. When supplied, it copies the completed Parquet/report pair into that directory,
+checks the new copy's digest while writing, and sets both delivery files to mode `0444`. Canonical
+exports remain under `exports/`; a `/tmp` copy is delivery only. An existing delivery target fails
+before export. A failed delivery preserves the completed canonical pair; the library's `deliver`
+function can retry from its completed report without rebuilding the export.
+
+### Completed export and delivery paths
+
+The retained export through December 4, 2026 contains **7,550 lineage securities** and
+**12,246,417 qualifying daily rows**, including active and inactive historical securities:
+
+```text
+exports/bloodhound/bloodhound-nyse-nasdaq-common-stock-cik-through-2026-12-04-16d72d3ed33f.parquet
+exports/bloodhound/bloodhound-nyse-nasdaq-common-stock-cik-through-2026-12-04-16d72d3ed33f.parquet.report.json
+```
+
+Its accepted source catalogue generation is `16d72d3ed33f4f52af32d9b053337dd8`.
+Delivery copies use the same two basenames directly under `/tmp`, both with mode `0444`.
+The retained pair under `exports/bloodhound/` is the canonical publication; `/tmp` is temporary.
+These counts describe this named export, not the size of every future selection. Read a completed
+filtered report's `securities`, `output_rows`, `criteria` and `source` fields for its exact scope.
+Use a new output basename for subsequent exports; the script refuses to replace either member
+of an existing canonical or delivery pair.
 
 ## Dated ticker observations in SQLite
 
@@ -665,6 +717,8 @@ owns runtime changes (array position is the version).
 python3.11 -B -W error::ResourceWarning -m unittest discover -s . -p 'test_*.py' -v
 ../bloodhound_app/.venv/bin/python -B -W error::ResourceWarning \
   -m unittest discover -s . -p 'test_parquet_enrich.py' -v
+../bloodhound_app/.venv/bin/python -B -W error::ResourceWarning \
+  -m unittest discover -s . -p 'test_parquet_filter.py' -v
 ruff check .
 ruff format --check .
 ```
