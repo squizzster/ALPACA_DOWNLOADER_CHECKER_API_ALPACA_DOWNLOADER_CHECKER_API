@@ -753,6 +753,16 @@ identity-preserving event or an exact informative raw predecessor prefix through
 eight-view grids. Use selected group inputs and exclude decisions derived from the disputed edge. Divergent
 independent concurrent sources keep their histories.
 
+A retired common-stock name can have an earlier anonymous tape, prolonged flat carry and a later traded
+episode. A unique same-issue rename, a separately resolved unit-component action at the adjacent handoff
+and complete eight-view session grids can put the observed traded episode and the early successor sessions
+under the existing public identity. Require exact raw overlap of the supported former episode, informative
+trades through the successor processing date and no conflicting dated owner in the selected scope. Earlier
+unidentified trading remains ownerless. Flat carry rows remain non-observations. The rule supplies observed
+labels and ownership without asserting a historical provider UUID, CUSIP or listing date. Raw overlap
+never authorizes a change of adjusted price source.
+[Bounded rename episode](../libs/alpaca_end_of_day_security_correlation/rename_trading_episode.py)
+
 A forward/reverse split between entry and exit renames can change CUSIP/UUID under a continuing ticker. Follow
 native Alpaca events chronologically. Each rename preserves the issue and each split connects successive issues.
 Apply the split’s respective UUID/CUSIP to each side. Competing issues, branches, incompatible dates or

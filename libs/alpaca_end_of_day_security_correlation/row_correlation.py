@@ -12,6 +12,7 @@ from . import (
     due_bill_cash,
     public_common_continuation,
     rename_gap_prefix,
+    rename_trading_episode,
     same_ticker_distribution,
     security_relations,
     sourced_rename,
@@ -48,6 +49,7 @@ from .name_change import (
     PRE_ENTRY_CARRY_FORWARD_REASON,
     NameChangeAssessment,
     NameChangeHistory,
+    _grid,
     action_labels,
     assess_name_change_history,
     name_change_dates,
@@ -199,6 +201,7 @@ class _RowRuleContext:
     current_source_ownership: BoundedSourceOwnership | None = None
     split_predecessor_interval: TickerOwnershipInterval | None = None
     unit_episode: unit_origin_episode.UnitOriginEpisodeBounds | None = None
+    rename_episode: rename_trading_episode.RenameTradingEpisode | None = None
     rename_prefix: rename_gap_prefix.RenameGapPrefix | None = None
     sourced_rename_mapping: sourced_rename.RenameCertificate | sourced_rename.DisputedMapping | None = None
     former_occupation: tuple[FormerTickerPeriods, ...] = ()
@@ -380,6 +383,9 @@ class CorrelationCache:
         self.closed_successor_processing_date_bridges = closed_successor_processing_date_bridges
         self._retired_labels = {}
         self.row_correlation_rules = row_correlation_rules
+        self.rename_trading_episodes = any(
+            rule.name == rename_trading_episode.NAME for rule in row_correlation_rules or ()
+        )
         self.exact_same_symbol_handoffs = exact_same_symbol_handoffs
         self.bounded_entry_same_symbol_handoffs = bounded_entry_same_symbol_handoffs
         self.partial_shared_uuid_suffixes = partial_shared_uuid_suffixes
@@ -433,6 +439,7 @@ class CorrelationCache:
         self._lineage = {}
         self._provider_evidence_acceptance = {}
         self._name_change_sources = {}
+        self._name_change_grids = {}
         self._split_rename_conflicts = {}
         self._name_changes = {}
         self._continuity = {}
@@ -447,6 +454,7 @@ class CorrelationCache:
         self._current_source_ownership = {}
         self._split_predecessor_intervals = {}
         self._unit_origin_episodes = {}
+        self._rename_trading_episodes = {}
         self._session_consensus = {}
 
     def provider_evidence(self, lineage):
@@ -656,6 +664,55 @@ class CorrelationCache:
             )
         return self._unit_origin_episodes[symbol]
 
+    def _name_change_grid(self, symbol):
+        if symbol not in self._name_change_grids:
+            self._name_change_grids[symbol] = _grid(self._name_change_sources[symbol])
+        return self._name_change_grids[symbol]
+
+    def rename_trading_episode(self, symbol):
+        if not self.rename_scope_complete or not self.rename_trading_episodes:
+            return None
+        if symbol in self._rename_trading_episodes:
+            return self._rename_trading_episodes[symbol]
+        selected = self.selected_evidence or {}
+        evidence = selected.get(symbol) or {}
+        renames = [
+            action
+            for action in evidence.get("corporate_actions", ())
+            if action.get("action_type") == "name_change"
+            and symbol in (action.get("old_symbol"), action.get("new_symbol"))
+        ]
+        if len(renames) != 1:
+            self._rename_trading_episodes[symbol] = None
+            return None
+        rename = renames[0]
+        former, successor = rename.get("old_symbol"), rename.get("new_symbol")
+        if (
+            former == successor
+            or not {former, successor} <= self._name_change_sources.keys()
+            or former not in selected
+            or not any(
+                action.get("action_type") == "unit_split" and action.get("new_symbol") == former
+                for action in selected[former].get("corporate_actions", ())
+            )
+        ):
+            self._rename_trading_episodes[symbol] = None
+            return None
+        lineage = selected[former]
+        _, _, edges, *_ = self.lineage_analysis(lineage)
+        episode = rename_trading_episode.assess(
+            rename,
+            lineage,
+            edges,
+            self.prepared_source(self._name_change_sources[former]),
+            self._name_change_sources[successor],
+            self._name_change_grid(former),
+            self._name_change_grid(successor),
+            tuple({id(peer): peer for peer in selected.values()}.values()),
+        )
+        self._rename_trading_episodes.update(dict.fromkeys((former, successor), episode))
+        return episode
+
     def former_occupation(self, symbol):
         if not self.former_ticker_occupation or not self.rename_scope_complete:
             return (), ()
@@ -719,6 +776,8 @@ class CorrelationCache:
         self._current_source_ownership = dict(established._current_source_ownership)
         self._split_predecessor_intervals = dict(established._split_predecessor_intervals)
         self._unit_origin_episodes = dict(established._unit_origin_episodes)
+        self._rename_trading_episodes = dict(established._rename_trading_episodes)
+        self._name_change_grids = dict(established._name_change_grids)
         self._rename_gap_prefixes = dict(established._rename_gap_prefixes)
         self.retained_symbol_observations = established.retained_symbol_observations
         self.cash_due_bill_continuations = established.cash_due_bill_continuations
@@ -876,6 +935,7 @@ class CorrelationCache:
                     internal_component_handoffs=self.internal_component_handoffs,
                     processing_date_successor_seams=self.processing_date_successor_seams,
                     main_component_arrivals=self.main_component_arrivals,
+                    grid_for=self._name_change_grid if self.rename_trading_episodes else None,
                     closed_successor_evidence=(
                         self.selected_evidence
                         if self.closed_successor_processing_date_bridges and self.rename_scope_complete
@@ -2014,12 +2074,44 @@ def _apply_resumed_departure_rule(context):
     return None
 
 
+def _apply_rename_trading_episode_rule(context):
+    episode = context.rename_episode
+    if episode is None:
+        return None
+    excluded = _carry_forward_disposition(context)
+    if excluded is not None:
+        return excluded
+    day = context.session_date
+    if context.requested_symbol == episode.former:
+        if day < episode.first:
+            return _RowDecision(
+                branch=UNCORRELATED_BRANCH,
+                reason_codes=("rename_pre_entry_carry_non_observation",)
+                if day >= episode.carry_first
+                else ("earlier_traded_episode_owner_not_established",),
+            )
+        supported = day <= episode.former_last
+    else:
+        supported = episode.successor_first <= day < episode.process_date
+    if not supported:
+        return None
+    return _RowDecision(
+        branch=CORRELATED_BRANCH,
+        asset_id=episode.asset_id,
+        historical_symbol=context.requested_symbol,
+        identity_confidence="action_and_observed_handoff_supported_continuity",
+        warning_codes=("observed_trading_dates_only", "historical_uuid_not_established"),
+        component_only=True,
+    )
+
+
 CANDIDATE_ROW_CORRELATION_RULES = (
     RowCorrelationRule(EXPLICIT_SPLIT_SOURCE_RULE, _apply_explicit_split_source_rule),
     RowCorrelationRule(split_predecessor_candidate.NAME, _apply_explicit_split_predecessor_rule),
     RowCorrelationRule(unit_origin_episode.NAME, _apply_unit_origin_episode_rule),
     RowCorrelationRule(rename_gap_prefix.NAME, _apply_rename_gap_prefix_rule),
     RowCorrelationRule(ResumedDepartureOwnership.method, _apply_resumed_departure_rule),
+    RowCorrelationRule(rename_trading_episode.NAME, _apply_rename_trading_episode_rule),
 )
 
 
@@ -2359,6 +2451,7 @@ def correlate_download_rows(
         current_source_ownership=current_source_ownership,
         split_predecessor_interval=split_predecessor_interval,
         unit_episode=unit_episode,
+        rename_episode=cache.rename_trading_episode(requested_symbol) if cache is not None else None,
         sourced_rename_mapping=sourced_rename_mapping,
         dated_same_symbol_predecessors=dated_same_symbol_predecessors,
         predecessor_prefixes=predecessor_prefixes,

@@ -788,8 +788,8 @@ class ObservationStore:
         its applicable observations disagree; the HTTP owner can then assess it.
         """
         by_ticker = defaultdict(list)
-        for identifier, ticker, query_date, cik, result_digest, body in self.db.execute(
-            "SELECT o.id,o.ticker,o.query_date,o.cik,o.result_digest,o.result_json "
+        for identifier, ticker, query_date, cik, exchange, security_type, result_digest, body in self.db.execute(
+            "SELECT o.id,o.ticker,o.query_date,o.cik,o.primary_exchange,o.security_type,o.result_digest,o.result_json "
             "FROM observations o WHERE o.is_current_version=1 AND o.cik IS NOT NULL "
             "AND EXISTS(SELECT 1 FROM lineage_links l WHERE l.observation_id=o.id) "
             "ORDER BY o.ticker,o.query_date,o.id"
@@ -799,6 +799,8 @@ class ObservationStore:
                     "observation_id": identifier,
                     "query_date": query_date,
                     "cik": cik,
+                    "primary_exchange": exchange,
+                    "security_type": security_type,
                     "result_digest": result_digest,
                     "observation": json.loads(body),
                 }
@@ -811,6 +813,16 @@ class ObservationStore:
                 row
                 for row in by_ticker.get(selected["ticker"], ())
                 if selected["first_session"] <= row["query_date"] <= selected["last_session"]
+                and (
+                    "listing_exchange" not in selected
+                    or (
+                        selected["eligible_first_session"]
+                        <= row["query_date"]
+                        <= selected["eligible_last_session"]
+                        and selected["listing_exchange"] == row["primary_exchange"]
+                        and row["security_type"] not in (None, "", "unknown")
+                    )
+                )
             ]
             ciks = {row["cik"] for row in applicable}
             if len(ciks) != 1:

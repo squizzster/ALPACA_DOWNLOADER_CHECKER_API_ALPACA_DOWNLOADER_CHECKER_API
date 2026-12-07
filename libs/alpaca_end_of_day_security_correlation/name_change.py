@@ -2237,6 +2237,7 @@ def assess_name_change_history(
     processing_date_successor_seams=False,
     main_component_arrivals=False,
     closed_successor_evidence=None,
+    grid_for=None,
 ):
     """Certify source bounds without reading reports produced by these edges."""
     component_actions = _main_component_arrival_actions(lineage) if main_component_arrivals else ()
@@ -2263,7 +2264,11 @@ def assess_name_change_history(
         lineage = {**lineage, "queried_symbols": ()}
     fields = ("t", "o", "h", "l", "c", "v", "n", "vw")
     needed = None if has_rename_candidates else {rename["new_symbol"] for rename, _, _, _ in component_actions}
-    grids = {symbol: _grid(work) for symbol, work in sources.items() if needed is None or symbol in needed}
+    grids = {
+        symbol: grid_for(symbol) if grid_for is not None else _grid(work)
+        for symbol, work in sources.items()
+        if needed is None or symbol in needed
+    }
     component_histories = tuple(
         history
         for action in component_actions

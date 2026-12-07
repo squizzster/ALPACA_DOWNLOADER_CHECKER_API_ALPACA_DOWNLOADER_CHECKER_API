@@ -5,7 +5,7 @@ policy:
   policy_version: 1.0.0
   policy_role: production
   implementation:
-    correlation_version: 109
+    correlation_version: 110
     lineage_version: 37
   execution:
     established_fixed_point:
@@ -17,6 +17,7 @@ policy:
       row_rules:
       - exchange_test_symbol_exclusion
       - name_change_boundary_conflict
+      - rename_trading_episode_after_prolonged_carry
       - complete_current_identity_suffix_after_ticker_reuse_gap
       - inactive_current_identity_suffix_after_ticker_reuse_gap
       - dated_terminal_identity_suffix_after_ticker_reuse_gap

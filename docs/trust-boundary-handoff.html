@@ -28,6 +28,24 @@ negative observations on each invocation. Synthetic verification does not establ
 <p>The <a href="lineage.md#ownership-allocation-criterion">ownership allocation criterion</a> requires the most likely explanation from combined evidence, including prior accepted ownership and plausible alternatives. Missing certificates do not automatically justify nonallocation or taking an identity offline. Technical schema and generation recovery remain separate. The tested mechanisms below do not by themselves establish compliance with this semantic criterion; F58 and F64 retain the implementation gap.</p>
 <p>The <a href="lineage.md#duplicate-traded-histories">selected overlap producer</a> can restrict two published histories to their defensible dated scopes. It reads their raw trades once for the new cross-owner decision and hands dated slices of accepted checkpoints to serving. The <a href="../tests/test_alpaca_selected_ownership_overlap.py">ownership overlap regressions</a> cover conflicting endpoints, different traded observations, inactive carry rows and unrelated classes. <a href="../tests/test_alpaca_dated_occupation.py">Reused ticker regressions</a> cover reciprocal date-mapped issuer routes, contemporary CUSIP anchors, scoped assignment projection and recovery of completed native observations and terminal assessments. <a href="../tests/test_alpaca_unit_occupations.py">Unit ownership regressions</a> cover independent common routes, dated class endpoints, retired units, competing late assignments and terminal-scope invalidation.</p>
 <p>The <a href="../AGENTS.md#generic-lineage-inference">generic lineage inference contract</a> prohibits fact injection in production, debug, lab and fresh recovery decisions. Research improves generic rules and tests their outputs; it supplies no runtime assertions. Fresh inference rejects researched assertions. Legacy published outcomes retain their completed scope and inspectable provenance; they grant no assertion capability for new rows. The remaining conformance and integration limits are recorded under <a href="#f67">F67</a>. Previous factual repair regressions do not establish generic-rule correctness.</p>
+<p>Correlation 110 can bound a retired common-stock episode and its observed successor seam from prepared
+native action evidence and selected session grids. It distinguishes anonymous earlier trades from flat carry
+and uses the existing public identity without asserting a historical provider UUID or changing numerical authority.
+The producer is cached for both source labels within the same bound group operation. Correlation 109 outputs
+retain their original provenance and applicability. The <a href="../tests/test_alpaca_rename_trading_episode.py">rename
+episode regressions</a> and <a href="../tests/test_alpaca_bounded_policy_compatibility.py">completed-policy
+regressions</a> cover the supported scope. They leave the general attribution findings open.</p>
+<p>The independent CIK enricher consumes the metadata companion's completed listing
+observations. Its historical planner selects reference dates inside supported NYSE/Nasdaq
+slices. Its Parquet projection prefers compatible in-slice reference results and can fill missing
+identity fields from agreed values in completed links for the same ticker section and exchange.
+CIK and security type can carry across supported NYSE and Nasdaq slices within that section.
+An agreeing current active snapshot can corroborate a newly appended terminal slice after the last
+observed assessment endpoint. A missing reference result leaves a supported exchange available. Unsupported
+tails and conflicting dates retain uncertainty. The ordered source rows, numeric fields and
+existing publication boundaries stay in the same generation. The <a href="../cik_look_up_system/test_parquet_enrich.py">enrichment regressions</a>
+and <a href="../cik_look_up_system/test_super_batch.py">planner regressions</a> exercise these
+boundaries while the general attribution findings remain open.</p>
 <h2>Authorities and continuation</h2>
 <p><a href="../AGENTS.md">AGENTS.md</a> owns storage trust and permissions.
 <a href="ARCHITECTURE.md">Architecture</a> identifies the producer for each boundary.
@@ -149,7 +167,8 @@ non-null provider value. Competing values remain absent and conflicting pre-exis
 publication. The producer validates and hashes the new output, carries rather than rechecks the completed
 source digest, and installs the derived report last. The
 <a href="../cik_look_up_system/test_parquet_enrich.py">enrichment regressions</a> cover full active sections,
-ticker changes, ambiguity, numerical preservation, conflicting existing values, atomic nonpublication and
+ticker changes, reference carry across supported venues, corroborated terminal coverage, ambiguity,
+numerical preservation, conflicting existing values, atomic nonpublication and
 generation rejection before a source Parquet read. This separate consumer does not close any engine finding.</p>
 <p>The offline <a href="../cik_look_up_system/README.md#filter-securities-in-an-enriched-parquet">historical
 NYSE/Nasdaq filter</a> consumes one completed enriched report or a completed count/membership selection.

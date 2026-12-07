@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 from historical_plan import CALENDAR, GAP, group_windows, range_key, session_windows
+from listing_spans import listing_spans
 from lookup import ROOT, active_candidates, atomic_json, batch_request_for, cache_name
 
 PLAN_VERSION = 1
@@ -55,7 +56,47 @@ def export_selector(meta_export):
     return manifest_path, manifest
 
 
-def windows_from_export(manifest_path, sessions, *, include_active=False):
+def listing_windows(security, row, *, active_session=None):
+    result = []
+    for first, last, exchange in listing_spans(security, row) or ():
+        if active_session is not None and first <= active_session <= last:
+            continue
+        result.append(
+            {
+                **{key: value for key, value in row.items() if key != "range_id"},
+                "eligible_first_session": first,
+                "eligible_last_session": last,
+                "listing_exchange": exchange,
+                "date_rule": "attributed_listing_span",
+            }
+        )
+    return result
+
+
+def scope_adopted_windows(manifest_path, windows, active, through):
+    """Add only the listing dimensions missing from a completed legacy plan."""
+    existing = {range_key(row): [row] for row in windows}
+    current = {(row["public_id"], row["ticker"]) for row in active}
+    with gzip.open(
+        workspace_path(manifest_path.parent / "securities.jsonl.gz"), "rt", encoding="utf-8"
+    ) as stream:
+        for line in stream:
+            security = json.loads(line)
+            for section in security["ticker_ranges"]:
+                row = {"public_id": security["public_id"], **section}
+                key = range_key(row)
+                is_active = (row["public_id"], row["ticker"]) in current and row["last_session"] == through
+                if key not in existing and not is_active:
+                    continue
+                projected = listing_windows(
+                    security, existing.get(key, [row])[0], active_session=through if is_active else None
+                )
+                if projected:
+                    existing[key] = projected
+    return [row for windows in existing.values() for row in windows]
+
+
+def windows_from_export(manifest_path, sessions, *, include_active=False, listing_scoped=False):
     compact = []
     through = None
     records_path = workspace_path(manifest_path.parent / "securities.jsonl.gz")
@@ -65,27 +106,39 @@ def windows_from_export(manifest_path, sessions, *, include_active=False):
             compact.append(
                 {
                     key: security.get(key, [] if key == "asset_snapshots" else None)
-                    for key in ("public_id", "coverage", "ticker_ranges", "asset_snapshots")
+                    for key in (
+                        "public_id",
+                        "coverage",
+                        "ticker_ranges",
+                        "asset_snapshots",
+                        "historical_listings",
+                    )
                 }
             )
             last = security["coverage"]["last_session"]
             through = max(through or last, last)
-    rows, active = [], []
+    rows, active, scoped = [], [], []
     for security in compact:
         selected = active_candidates(security, through)
         active.extend(selected)
         current = {row["ticker"] for row in selected}
         for row in security["ticker_ranges"]:
-            if row["ticker"] in current and row["last_session"] == through:
-                continue
-            rows.append(
-                {
-                    "public_id": security["public_id"],
-                    **row,
-                    "identity_partition": "active" if current else "remaining",
-                }
+            current_section = row["ticker"] in current and row["last_session"] == through
+            label = {
+                "public_id": security["public_id"],
+                **row,
+                "identity_partition": "active" if current else "remaining",
+            }
+            projected = (
+                listing_windows(security, label, active_session=through if current_section else None)
+                if listing_scoped
+                else []
             )
-    windows = session_windows(rows, sessions)
+            if projected:
+                scoped.extend(projected)
+            elif not current_section:
+                rows.append(label)
+    windows = [*session_windows(rows, sessions), *scoped]
     return (through, windows, active) if include_active else (through, windows)
 
 

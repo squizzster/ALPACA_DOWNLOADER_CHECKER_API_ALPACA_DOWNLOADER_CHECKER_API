@@ -63,5 +63,20 @@
     "modifications": [
       "Add an offline NYSE/Nasdaq common-stock-with-CIK Parquet filter covering active and inactive published histories, retaining accepted count membership, preserving numerical rows and Arrow metadata, publishing a separate no-clobber filtered report and optionally delivering a verified new copy with mode 0444."
     ]
+  },
+  {
+    "modifications": [
+      "Select historical reference cohorts within attributed listing spans and reuse only in-span observations with the matching exchange. Enrich supported listing slices independently of unresolved intervals and keep dated exchange separate from issuer and security classification."
+    ]
+  },
+  {
+    "modifications": [
+      "Carry unique identity values from completed same-section, same-exchange reference links into independently supported listing slices when local values are missing, while keeping exchange dates bounded and conflicting identity values unresolved."
+    ]
+  },
+  {
+    "modifications": [
+      "Carry agreed CIK and security type between independently supported venues of one ticker section and bound newly appended sessions with an agreeing current active snapshot, preserving historical exchange cutoffs."
+    ]
   }
 ]

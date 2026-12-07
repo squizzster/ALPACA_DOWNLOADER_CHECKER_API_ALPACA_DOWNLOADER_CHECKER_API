@@ -5,15 +5,16 @@ import fcntl
 import json
 import re
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
-from incremental_plan import ensure_incremental_plan
+from incremental_plan import CARRY_POLICY_VERSION, ensure_incremental_plan
 from lookup import ROOT, VERSION, atomic_json, local_path
-from meta_plan import export_selector
+from meta_plan import digest, export_selector
 from observation_store import ObservationStore
 from seek_execute import execute
-from super_plan import ensure_plan
+from super_plan import PLAN_VERSION, ensure_plan
 
 
 def clear_response_caches(root=ROOT):
@@ -42,6 +43,40 @@ def require_complete_sql_projection(summary, imported):
         raise ValueError("completed range results do not have exact SQLite lineage coverage")
 
 
+def select_resumed_plan(output, manifest, job_size, *, fresh):
+    with closing(sqlite3.connect(f"{(output / 'state.sqlite3').as_uri()}?mode=ro", uri=True)) as db:
+        row = db.execute("SELECT value FROM metadata WHERE key='plan_id'").fetchone()
+    if row is None:
+        raise ValueError("resume requires a recorded plan identity")
+    for version, carry_version in ((PLAN_VERSION, CARRY_POLICY_VERSION), (2, 1)):
+        selector = {"manifest": manifest, "plan_version": version, "job_size": job_size}
+        base_path = ROOT / "plans" / ("super_" + digest(selector) + ".json")
+        try:
+            base = json.loads(base_path.read_text())
+        except FileNotFoundError:
+            continue
+        if base.get("selector") != selector or base.get("plan", {}).get("version") != version:
+            raise ValueError("incompatible completed base plan")
+        if fresh:
+            handoff, path = base, base_path
+        else:
+            binding = {
+                "base_plan_id": base["plan_id"],
+                "carry_policy_version": carry_version,
+                "database": str(ROOT / "state" / "cik_observations.sqlite3"),
+            }
+            path = ROOT / "plans" / ("incremental_" + digest(binding) + ".json")
+            try:
+                handoff = json.loads(path.read_text())
+            except FileNotFoundError:
+                continue
+            if handoff.get("incremental_selector") != binding or handoff.get("selector") != selector:
+                raise ValueError("incompatible completed incremental plan")
+        if handoff.get("plan_id") == row[0]:
+            return handoff, path, base_path
+    raise ValueError("resume cannot find the applicable completed plan")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--meta-export", required=True)
@@ -63,36 +98,41 @@ def main(argv=None):
         with (ROOT / ".run.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             manifest_path, manifest = export_selector(args.meta_export)
-            resume_fresh = False
             if args.resume_run:
                 output = local_path(args.resume_run)
                 if output.parent != ROOT / "runs" or not output.is_dir():
                     raise ValueError("resume requires an existing selected runs/ directory")
                 fresh_marker = output / "fresh.json"
-                if fresh_marker.exists():
-                    fresh_selection = json.loads(fresh_marker.read_text())
-                    resume_fresh = True
-            base_handoff, base_path, base_reused = ensure_plan(
-                manifest_path,
-                manifest,
-                job_size=args.job_size,
-                historical_plan=local_path(args.adopt_historical_plan) if args.adopt_historical_plan else None,
-                active_selection=local_path(args.adopt_active_selection)
-                if args.adopt_active_selection
-                else None,
-            )
-            if args.fresh or resume_fresh:
-                handoff, path, reused = base_handoff, base_path, base_reused
-                if resume_fresh and fresh_selection.get("plan_id") != handoff["plan_id"]:
-                    raise ValueError("fresh run does not apply to the selected metadata plan")
-                carry_reused = None
-            else:
-                handoff, path, carry_reused = ensure_incremental_plan(
-                    base_handoff,
-                    database=ROOT / "state" / "cik_observations.sqlite3",
-                    root=ROOT,
+                resume_fresh = fresh_marker.exists()
+                handoff, path, base_path = select_resumed_plan(
+                    output, manifest, args.job_size, fresh=resume_fresh
                 )
-                reused = carry_reused
+                if resume_fresh and json.loads(fresh_marker.read_text()).get("plan_id") != handoff["plan_id"]:
+                    raise ValueError("fresh run does not apply to the selected metadata plan")
+                base_reused = reused = True
+                carry_reused = None if resume_fresh else True
+            else:
+                base_handoff, base_path, base_reused = ensure_plan(
+                    manifest_path,
+                    manifest,
+                    job_size=args.job_size,
+                    historical_plan=local_path(args.adopt_historical_plan)
+                    if args.adopt_historical_plan
+                    else None,
+                    active_selection=local_path(args.adopt_active_selection)
+                    if args.adopt_active_selection
+                    else None,
+                )
+                if args.fresh:
+                    handoff, path, reused = base_handoff, base_path, base_reused
+                    carry_reused = None
+                else:
+                    handoff, path, carry_reused = ensure_incremental_plan(
+                        base_handoff,
+                        database=ROOT / "state" / "cik_observations.sqlite3",
+                        root=ROOT,
+                    )
+                    reused = carry_reused
             plan = handoff["plan"]
             print(
                 json.dumps(

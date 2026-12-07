@@ -16,7 +16,8 @@ if find_spec("pyarrow") is None:
 import pyarrow as pa
 import pyarrow.parquet as pq
 from meta_plan import canonical, export_binding
-from parquet_enrich import EnrichmentError, enrich
+from parquet_enrich import EnrichmentError, _export_listing_spans, enrich
+from parquet_filter import qualifying_rows
 
 from bloodhound_app.alpaca_to_bloodhound import BLOODHOUND_SCHEMA
 
@@ -266,6 +267,119 @@ class ParquetEnrichmentTests(TestCase):
         self.assertEqual(table["cik"].to_pylist(), [None, None, "0000000002", "0000000002"])
         self.assertEqual(table["company_name"].to_pylist(), ["Old Corp"] * 2 + ["New Corp"] * 2)
         self.assertEqual(report["cik_enrichment"]["ambiguous_sections_by_field"]["cik"], 1)
+
+    def test_listing_point_survives_missed_reference_without_labeling_the_otc_tail(self):
+        self.write_source()
+        manifest = self.write_metadata()
+        manifest["extensions"].append("historical_listings")
+        self.manifest_path.write_text(json.dumps(manifest))
+        records = self.meta / manifest["records_file"]
+        with gzip.open(records, "rt") as stream:
+            record = json.loads(stream.readline())
+        record["historical_listings"] = [
+            {
+                "symbol": "NEW",
+                "first_session": "2020-01-06",
+                "last_session": "2020-01-07",
+                "status": "sampled",
+                "observations": [{"session": "2020-01-06", "tape": "C", "exchange": "NASDAQ"}],
+            }
+        ]
+        with gzip.open(records, "wt") as stream:
+            stream.write(json.dumps(record) + "\n")
+        self.write_database(manifest)
+        with sqlite3.connect(self.database) as db:
+            db.execute(
+                "UPDATE observations SET cik=NULL, primary_exchange=NULL, security_type=NULL WHERE ticker='NEW'"
+            )
+
+        def publish(path):
+            enrich(
+                bloodhound_report=self.source_report,
+                meta_export=self.manifest_path,
+                database=self.database,
+                output=path,
+                workspace_root=self.root,
+            )
+            return pq.read_table(path)
+
+        table = publish(self.output)
+        self.assertEqual(table["exchange"].to_pylist(), ["XNYS", "XNYS", "XNAS", "unknown"])
+        self.assertEqual(table["cik"].to_pylist()[-2:], [None, None])
+        self.assertEqual(sum(len(qualifying_rows(batch)) for batch in table.to_batches()), 2)
+        with sqlite3.connect(self.database) as db:
+            db.execute(
+                "UPDATE observations SET query_date='2020-01-08', cik='0000000002', "
+                "primary_exchange='XNYS', security_type='CS' WHERE ticker='NEW'"
+            )
+        table = publish(self.root / "different-venue.parquet")
+        self.assertEqual(table["exchange"].to_pylist()[-2:], ["XNAS", "unknown"])
+        self.assertEqual(table["cik"].to_pylist()[-2:], [None, None])
+        with sqlite3.connect(self.database) as db:
+            db.execute("UPDATE observations SET primary_exchange='XNAS' WHERE ticker='NEW'")
+        table = publish(self.root / "matching-venue.parquet")
+        self.assertEqual(table["exchange"].to_pylist()[-2:], ["XNAS", "unknown"])
+        self.assertEqual(table["cik"].to_pylist()[-2:], ["0000000002", None])
+        self.assertEqual(sum(len(qualifying_rows(batch)) for batch in table.to_batches()), 3)
+        with sqlite3.connect(self.database) as db:
+            db.execute(
+                "UPDATE observations SET query_date='2020-01-06', cik='0000000002', "
+                "primary_exchange='XNAS', security_type='CS' WHERE ticker='NEW'"
+            )
+        table = publish(self.root / "updated.parquet")
+        self.assertEqual(table["exchange"].to_pylist(), ["XNYS", "XNYS", "XNAS", "unknown"])
+        self.assertEqual(table["cik"].to_pylist()[-2:], ["0000000002", None])
+        self.assertEqual(sum(len(qualifying_rows(batch)) for batch in table.to_batches()), 3)
+        self.assertEqual(table["raw_close"].to_pylist(), [10.0] * 4)
+
+        record["historical_listings"][0]["observations"].append(
+            {"session": "2020-01-07", "tape": "A", "exchange": "NYSE"}
+        )
+        with gzip.open(records, "wt") as stream:
+            stream.write(json.dumps(record) + "\n")
+        with sqlite3.connect(self.database) as db:
+            db.execute(
+                "UPDATE observations SET query_date='2020-01-07', primary_exchange='XNYS' WHERE ticker='NEW'"
+            )
+        table = publish(self.root / "exchange-transfer.parquet")
+        self.assertEqual(table["exchange"].to_pylist()[-2:], ["XNAS", "XNYS"])
+        self.assertEqual(table["cik"].to_pylist()[-2:], ["0000000002", "0000000002"])
+        self.assertEqual(table["security_type"].to_pylist()[-2:], ["CS", "CS"])
+
+    def test_current_snapshot_can_bound_a_new_tail_only_after_the_assessed_end(self):
+        section = {"ticker": "NEXT", "first_session": "2020-01-02", "last_session": "2020-01-09"}
+        assessed = {
+            "symbol": "NEXT",
+            "first_session": "2020-01-02",
+            "last_session": "2020-01-06",
+            "observations": [
+                {"session": "2020-01-02", "tape": "C", "exchange": "NASDAQ"},
+                {"session": "2020-01-06", "tape": "C", "exchange": "NASDAQ"},
+            ],
+        }
+        snapshot = {
+            "symbol": "NEXT",
+            "exchange": "NASDAQ",
+            "status": "active",
+            "observed_at": "2020-01-10T00:30:00+00:00",
+        }
+        security = {
+            "coverage": {"last_session": "2020-01-09"},
+            "historical_listings": [assessed],
+            "asset_snapshots": [snapshot],
+        }
+        known = (("2020-01-02", "2020-01-06", "XNAS"),)
+        self.assertEqual(
+            _export_listing_spans(security, section), (*known, ("2020-01-07", "2020-01-09", "XNAS"))
+        )
+        snapshot["exchange"] = "OTC"
+        self.assertEqual(_export_listing_spans(security, section), known)
+        snapshot["exchange"] = "NASDAQ"
+        snapshot["observed_at"] = "2020-01-09T00:30:00+00:00"
+        self.assertEqual(_export_listing_spans(security, section), known)
+        snapshot["observed_at"] = "2020-01-10T00:30:00+00:00"
+        assessed["last_session"] = "2020-01-07"
+        self.assertEqual(_export_listing_spans(security, section), known)
 
     def test_preexisting_conflict_aborts_without_publishing_a_pair(self):
         with self.assertRaisesRegex(EnrichmentError, "existing cik conflicts"):

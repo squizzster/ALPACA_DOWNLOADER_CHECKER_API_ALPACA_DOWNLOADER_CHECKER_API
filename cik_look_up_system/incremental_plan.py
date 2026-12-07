@@ -8,7 +8,7 @@ from meta_plan import digest
 from observation_store import DEFAULT_DATABASE, ObservationStore
 from super_plan import compile_batches
 
-CARRY_POLICY_VERSION = 1
+CARRY_POLICY_VERSION = 2
 
 
 def ensure_incremental_plan(base_handoff, *, database=DEFAULT_DATABASE, root=ROOT):
@@ -16,9 +16,9 @@ def ensure_incremental_plan(base_handoff, *, database=DEFAULT_DATABASE, root=ROO
     if (
         base_handoff.get("schema") != "cik.super_plan_handoff"
         or base_handoff.get("version") != 2
-        or base_handoff.get("plan", {}).get("version") != 2
+        or base_handoff.get("plan", {}).get("version") not in {2, 3}
     ):
-        raise ValueError("incremental CIK selection requires a version-2 base plan")
+        raise ValueError("incremental CIK selection requires a supported base plan")
     database = Path(database).resolve()
     selector = {
         "base_plan_id": base_handoff["plan_id"],

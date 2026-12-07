@@ -7,9 +7,9 @@ from pathlib import Path
 
 from historical_plan import CALENDAR
 from lookup import ROOT, atomic_json, batch_request_for, cache_name
-from meta_plan import digest, windows_from_export
+from meta_plan import digest, scope_adopted_windows, windows_from_export
 
-PLAN_VERSION = 2
+PLAN_VERSION = 3
 HISTORICAL_FIELDS = (
     "public_id",
     "ticker",
@@ -21,6 +21,7 @@ HISTORICAL_FIELDS = (
     "eligible_last_session",
     "date_rule",
     "range_id",
+    "listing_exchange",
 )
 
 
@@ -105,9 +106,10 @@ def compile_plan(manifest, through, historical, active, job_size=400):
         row = {key: source[key] for key in HISTORICAL_FIELDS if key in source}
         row["selection_kind"] = "historical"
         if "range_id" not in row:
-            row["range_id"] = digest(
-                (row["public_id"], row["ticker"], row["first_session"], row["last_session"])
-            )
+            key = (row["public_id"], row["ticker"], row["first_session"], row["last_session"])
+            if "listing_exchange" in row:
+                key += (row["eligible_first_session"], row["eligible_last_session"], row["listing_exchange"])
+            row["range_id"] = digest(key)
         rows.append(row)
     for source in active:
         rows.append(
@@ -190,12 +192,16 @@ def ensure_plan(
         ):
             raise ValueError("active selection does not apply to selected export")
         through, historical, active = prior["through"], prior["ranges"], selected["securities"]
+        if "historical_listings" in manifest.get("extensions", ()):
+            historical = scope_adopted_windows(Path(manifest_path), historical, active, through)
     else:
         calendar = json.loads(Path(calendar_path).read_text())
         sessions = [row["date"][:10] for row in calendar]
         if not sessions or sessions != sorted(set(sessions)):
             raise ValueError("calendar must contain increasing unique dates")
-        through, historical, active = windows_from_export(Path(manifest_path), sessions, include_active=True)
+        through, historical, active = windows_from_export(
+            Path(manifest_path), sessions, include_active=True, listing_scoped=True
+        )
     plan = compile_plan(manifest, through, historical, active, job_size)
     handoff = {
         "schema": "cik.super_plan_handoff",

@@ -220,6 +220,16 @@ def seed_carried_observations(handoff, state, by_id):
             or observed.get("cik") is None
             or observed.get("disposition") != "cik_found"
             or not selected["first_session"] <= observed["query_date"] <= selected["last_session"]
+            or (
+                "listing_exchange" in selected
+                and (
+                    not selected["eligible_first_session"]
+                    <= observed["query_date"]
+                    <= selected["eligible_last_session"]
+                    or item.get("primary_exchange") != selected["listing_exchange"]
+                    or item.get("security_type") in (None, "", "unknown")
+                )
+            )
         ):
             raise ValueError("current-CIK carry exceeds its dated ticker section")
         additions.append((item["range_id"], observed))

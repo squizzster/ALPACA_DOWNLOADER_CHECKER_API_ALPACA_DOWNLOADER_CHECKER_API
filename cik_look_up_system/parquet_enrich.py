@@ -14,13 +14,15 @@ import sys
 import tempfile
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
+from listing_spans import NAME_MICS, listing_spans
 from meta_plan import export_binding
 from observation_store import SCHEMA_VERSION as DATABASE_SCHEMA_VERSION
 
@@ -30,10 +32,12 @@ if str(REPOSITORY_ROOT) not in sys.path:
 
 from bloodhound_app.alpaca_to_bloodhound import BLOODHOUND_SCHEMA, publish_pair  # noqa: E402
 
-ENRICHMENT_VERSION = 1
+ENRICHMENT_VERSION = 4
 NULLABLE_FIELDS = ("cik", "composite_figi", "share_class_figi", "company_name")
 REQUIRED_FIELDS = ("security_type", "exchange")
 FIELDS = NULLABLE_FIELDS + REQUIRED_FIELDS
+VENUE_INDEPENDENT_FIELDS = {"cik", "security_type"}
+MARKET_TIMEZONE = ZoneInfo("America/New_York")
 SQL_FIELDS = {
     "cik": "cik",
     "composite_figi": "composite_figi",
@@ -56,6 +60,7 @@ class Section:
     last_session: str
     series_id: int
     value_index: int
+    parent: tuple[str, str, str, str]
 
     @property
     def key(self):
@@ -166,6 +171,37 @@ def _report_identities(report):
     return identities, exported
 
 
+def _export_listing_spans(security, section):
+    spans = listing_spans(security, section)
+    last = section["last_session"]
+    if not spans or last != security.get("coverage", {}).get("last_session"):
+        return spans
+    ticker = section["ticker"]
+    assessment_stop = max(
+        row["last_session"]
+        for row in security["historical_listings"]
+        if row["symbol"] == ticker and row["first_session"] <= last
+    )
+    _, observed_through, mic = spans[-1]
+    if observed_through != assessment_stop or observed_through >= last:
+        return spans
+
+    # A positively observed current venue can bound newly appended sessions
+    # outside the completed historical assessment.
+    current = set()
+    for snapshot in security.get("asset_snapshots", ()):
+        if snapshot.get("symbol") != ticker or not snapshot.get("observed_at"):
+            continue
+        stamp = datetime.fromisoformat(snapshot["observed_at"])
+        if stamp.tzinfo and stamp.astimezone(MARKET_TIMEZONE).date().isoformat() >= last:
+            exchange = NAME_MICS.get(snapshot.get("exchange")) if snapshot.get("status") == "active" else None
+            current.add(exchange)
+    if current != {mic}:
+        return spans
+    next_day = date.fromisoformat(observed_through) + timedelta(days=1)
+    return (*spans, (next_day.isoformat(), last, mic))
+
+
 def _metadata_sections(manifest_path, manifest, expected_public_ids, workspace_root):
     records = _workspace_path(manifest_path.parent / manifest["records_file"], workspace_root)
     sections = {}
@@ -192,8 +228,8 @@ def _metadata_sections(manifest_path, manifest, expected_public_ids, workspace_r
                     key = public_id, ticker, first, last
                     if key in sections:
                         raise EnrichmentError(f"metadata export repeats ticker section {key}")
-                    sections[key] = row
-    except (OSError, EOFError, gzip.BadGzipFile, json.JSONDecodeError) as error:
+                    sections[key] = _export_listing_spans(security, row)
+    except (OSError, EOFError, gzip.BadGzipFile, ValueError) as error:
         raise EnrichmentError(f"cannot read metadata records: {error}") from error
     if len(public_ids) != manifest["identity_count"]:
         raise EnrichmentError("metadata record count differs from its manifest")
@@ -247,7 +283,7 @@ def _database_links(database, binding, metadata_sections):
     for key in metadata_sections:
         public_id, ticker, first, last = key
         by_terminal[public_id, ticker, last].append(key)
-    values = defaultdict(lambda: {field: set() for field in FIELDS})
+    values = defaultdict(lambda: defaultdict(lambda: {field: set() for field in FIELDS}))
     observation_ids = defaultdict(set)
     for row in rows:
         try:
@@ -270,7 +306,7 @@ def _database_links(database, binding, metadata_sections):
         for target, source in SQL_FIELDS.items():
             value = _string(row[source])
             if value is not None:
-                values[key][target].add(value)
+                values[key][row["query_date"]][target].add(value)
     missing = set(metadata_sections) - set(observation_ids)
     if missing:
         sample = sorted(missing)[0]
@@ -278,24 +314,77 @@ def _database_links(database, binding, metadata_sections):
     return values, observation_ids, len(rows)
 
 
+def _unassessed_slices(first, last, observations):
+    """Keep an independent point observation local to its own session."""
+    for day, values in observations:
+        point = date.fromisoformat(day)
+        if first <= point <= last and len(values["exchange"]) == 1:
+            if first < point:
+                yield first.isoformat(), (point - timedelta(days=1)).isoformat(), (), None
+            yield day, day, (values,), None
+            first = point + timedelta(days=1)
+    if first <= last:
+        yield first.isoformat(), last.isoformat(), (), None
+
+
+def _date_slices(first, last, spans, dated_values):
+    """Keep the containing ticker section covered exactly once across all rows."""
+    if spans is None:
+        yield first, last, dated_values.values(), None
+        return
+    cursor = date.fromisoformat(first)
+    observations = sorted(dated_values.items())
+    for start, stop, exchange in spans:
+        boundary = date.fromisoformat(start)
+        if cursor < boundary:
+            yield from _unassessed_slices(cursor, boundary - timedelta(days=1), observations)
+        candidates = [values for day, values in dated_values.items() if start <= day <= stop]
+        # A contrary provider MIC calls the inferred bracket into question.
+        known = set().union(*(values["exchange"] for values in candidates))
+        if known - {exchange}:
+            yield start, stop, (), None
+        else:
+            agreeing = [fields for fields in candidates if fields["exchange"] == {exchange}]
+            yield start, stop, agreeing, exchange
+        cursor = date.fromisoformat(stop) + timedelta(days=1)
+    yield from _unassessed_slices(cursor, date.fromisoformat(last), observations)
+
+
 def _resolved_sections(metadata_sections, values, exported):
     ordered = []
     resolved = {field: [] for field in FIELDS}
-    ambiguities = {field: 0 for field in FIELDS}
-    for key in sorted(metadata_sections):
+    ambiguity_sections = {field: set() for field in FIELDS}
+    for key, spans in sorted(metadata_sections.items()):
         public_id, ticker, first, last = key
         if public_id not in exported:
             continue
-        value_index = len(ordered)
-        ordered.append(Section(public_id, ticker, first, last, exported[public_id], value_index))
-        for field in FIELDS:
-            choices = values[key][field]
-            if len(choices) > 1:
-                ambiguities[field] += 1
-            resolved[field].append(next(iter(choices)) if len(choices) == 1 else None)
+        dated_values = values[key]
+        linked_by_exchange = defaultdict(list)
+        for fields in dated_values.values():
+            if len(fields["exchange"]) == 1:
+                linked_by_exchange[next(iter(fields["exchange"]))].append(fields)
+        supported_exchanges = {mic for _, _, mic in spans or ()}
+        section_listed_refs = [fields for mic in supported_exchanges for fields in linked_by_exchange[mic]]
+        for start, stop, candidates, exchange in _date_slices(first, last, spans, dated_values):
+            ordered.append(Section(public_id, ticker, start, stop, exported[public_id], len(ordered), key))
+            for field in FIELDS:
+                choices = (
+                    {exchange}
+                    if field == "exchange" and exchange
+                    else set().union(*(values[field] for values in candidates))
+                )
+                if not choices and exchange:
+                    # Listing evidence owns the dates. A linked reference can fill
+                    # missing identity fields for the same section and venue.
+                    choices = set().union(*(fields[field] for fields in linked_by_exchange[exchange]))
+                    if not choices and field in VENUE_INDEPENDENT_FIELDS:
+                        choices = set().union(*(fields[field] for fields in section_listed_refs))
+                if len(choices) > 1:
+                    ambiguity_sections[field].add(key)
+                resolved[field].append(next(iter(choices)) if len(choices) == 1 else None)
     if not ordered:
         raise EnrichmentError("no exported Bloodhound identities have CIK ticker sections")
-    return ordered, resolved, ambiguities
+    return ordered, resolved, {field: len(keys) for field, keys in ambiguity_sections.items()}
 
 
 def _missing_mask(field, column):
@@ -482,8 +571,11 @@ def enrich(*, bloodhound_report, meta_export, database, output, workspace_root=R
             "identity_count": len(identities),
             "exported_identity_count": len(exported),
             "ticker_section_count": len(metadata_sections),
-            "exported_ticker_section_count": len(sections),
-            "sections_with_rows": int(np.count_nonzero(section_rows)),
+            "exported_ticker_section_count": len({section.parent for section in sections}),
+            "sections_with_rows": len(
+                {section.parent for section, count in zip(sections, section_rows) if count}
+            ),
+            "metadata_slice_count": len(sections),
             "current_observation_count": len(
                 {identifier for ids in observation_ids.values() for identifier in ids}
             ),
@@ -502,8 +594,11 @@ def enrich(*, bloodhound_report, meta_export, database, output, workspace_root=R
         result["cik_enrichment"] = enrichment
         policy = result.setdefault("metadata_policy", {})
         policy["dated_provider_identity"] = (
-            "Current Massive result for each exact metadata-export ticker section; "
-            "distinct non-null values remain unresolved"
+            "Published listing observations and corroborating current asset snapshots bound exchange values. "
+            "Matching reference observations inside a slice take precedence. Missing identity fields can use "
+            "a unique same-section, same-exchange value. CIK and security type can carry between supported "
+            "venues within the same section. Unassessed sections retain legacy ticker-section selection. "
+            "Distinct non-null values in the selected scope remain unresolved."
         )
         serialized = result.setdefault("serialized_validation", {})
         if isinstance(serialized, dict):

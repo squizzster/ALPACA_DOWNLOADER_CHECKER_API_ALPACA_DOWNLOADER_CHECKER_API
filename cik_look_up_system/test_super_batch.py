@@ -13,7 +13,7 @@ from batch_execute import State, interpret_page
 from historical_plan import session_windows
 from incremental_plan import ensure_incremental_plan
 from lookup import ORIGIN, ROOT, atomic_json, batch_request_for, cache_name
-from meta_plan import digest, export_binding
+from meta_plan import digest, export_binding, listing_windows
 from observation_store import ObservationStore
 from seek_execute import advance, comparison, dated_cursor, execute, seek_request
 from super_batch import clear_response_caches
@@ -51,6 +51,72 @@ class SuperBatchTests(unittest.TestCase):
             **kwargs,
         )
         return summary, output, client
+
+    def test_listing_windows_schedule_each_supported_venue_with_distinct_scope(self):
+        former = security("EXAMPLE", 0, 14)
+        holder = {
+            "historical_listings": [
+                {
+                    "symbol": "EXAMPLE",
+                    "first_session": SESSIONS[0],
+                    "last_session": SESSIONS[14],
+                    "status": "changes_observed",
+                    "observations": [
+                        {"session": SESSIONS[index], "tape": tape, "exchange": exchange}
+                        for index, tape, exchange in (
+                            (0, "A", "NYSE"),
+                            (3, "A", "NYSE"),
+                            (6, "C", "NASDAQ"),
+                            (9, "C", "NASDAQ"),
+                        )
+                    ],
+                }
+            ]
+        }
+        windows = listing_windows(holder, former)
+        untouched = session_windows([security("OTHER", 10, 15)], SESSIONS)
+        plan = compile_plan(MANIFEST, SESSIONS[-1], windows + untouched, [])
+        ranges = {item["range_id"]: item for item in plan["ranges"]}
+        scoped = [
+            (batch["query_date"], ranges[key]["listing_exchange"])
+            for batch in plan["batches"]
+            for key in batch["range_ids"]
+            if "listing_exchange" in ranges[key]
+        ]
+        self.assertEqual(sorted(scoped), [(SESSIONS[0], "XNYS"), (SESSIONS[6], "XNAS")])
+        self.assertEqual(len(ranges), 3)
+        self.assertTrue(
+            all(row["first_session"] == SESSIONS[0] for row in ranges.values() if row["ticker"] == "EXAMPLE")
+        )
+
+    def test_resume_selects_the_frozen_legacy_plan_without_replanning(self):
+        selector = {"manifest": MANIFEST, "plan_version": 2, "job_size": 400}
+        base = {**selected([security("OLD")]), "selector": selector}
+        base["plan"]["version"] = 2
+        plans = self.root / "plans"
+        plans.mkdir()
+        base_path = plans / ("super_" + digest(selector) + ".json")
+        base_path.write_text(json.dumps(base))
+        binding = {
+            "base_plan_id": base["plan_id"],
+            "carry_policy_version": 1,
+            "database": str(self.root / "state" / "cik_observations.sqlite3"),
+        }
+        handoff = {**base, "plan_id": "frozen-incremental", "incremental_selector": binding}
+        path = plans / ("incremental_" + digest(binding) + ".json")
+        path.write_text(json.dumps(handoff))
+        output = self.root / "runs" / "seek_frozen-incremental"
+        state = State(output, handoff["plan_id"])
+        state.close()
+        with (
+            patch.object(super_batch, "ROOT", self.root),
+            patch.object(
+                super_batch, "ensure_plan", side_effect=AssertionError("completed plan was recomputed")
+            ),
+        ):
+            self.assertEqual(
+                super_batch.select_resumed_plan(output, MANIFEST, 400, fresh=False), (handoff, path, base_path)
+            )
 
     def test_each_chosen_date_maximizes_remaining_tickers_over_every_session(self):
         rows = [

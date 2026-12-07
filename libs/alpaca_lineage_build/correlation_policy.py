@@ -522,6 +522,7 @@ def _compile_schema_four(
         (106, 37),
         (107, 37),
         (108, 37),
+        (109, 37),
         (CORRELATION_VERSION, LINEAGE_VERSION),
     }:
         raise CorrelationPolicyError(
@@ -676,6 +677,7 @@ def _compile_schema_four(
                 (106, 37),
                 (107, 37),
                 (108, 37),
+                (109, 37),
                 (CORRELATION_VERSION, LINEAGE_VERSION),
             }
             else "published_reference"
@@ -935,13 +937,19 @@ def schema_four_row_rules(correlation_version):
         return tuple(ROW_CORRELATION_RULES)
     additions = {rule.name: rule for rule in CANDIDATE_ROW_CORRELATION_RULES}
     new_names = {
+        "rename_trading_episode_after_prolonged_carry": "complete_current_identity_suffix_after_ticker_reuse_gap",
         "historical_same_issue_rename_before_reuse_gap": "ticker_reuse_gap_guard",
         "current_source_after_departure_and_inert_bridge": "latest_dated_ownership_interval_overlapping_claims",
     }
     result = []
     for rule in ROW_CORRELATION_RULES:
         if correlation_version >= 109:
-            result.extend(additions[name] for name, before in new_names.items() if before == rule.name)
+            result.extend(
+                additions[name]
+                for name, before in new_names.items()
+                if before == rule.name
+                and (name != "rename_trading_episode_after_prolonged_carry" or correlation_version >= 110)
+            )
         if rule.name == "unique_uuid_candidate_with_warnings":
             result.extend(item for name, item in additions.items() if name not in new_names)
         result.append(rule)

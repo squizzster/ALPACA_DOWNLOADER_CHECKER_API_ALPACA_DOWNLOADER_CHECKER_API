@@ -365,6 +365,27 @@ class ObservationStoreTests(unittest.TestCase):
             [("A", "2026-11-20", "0000000123"), ("D", "2026-11-21", "0000000456")],
         )
 
+    def test_listing_scoped_carry_requires_date_exchange_and_classification(self):
+        rows = [result(ticker, day="2026-11-20") for ticker in ("GOOD", "WRONG", "NODATE", "NOTYPE")]
+        rows[-1]["observation"]["provider_matches"][0]["type"] = None
+        ranges = [
+            dict(
+                range_id=ticker,
+                ticker=ticker,
+                first_session="2026-01-01",
+                last_session="2026-11-27",
+                eligible_first_session="2026-11-21" if ticker == "NODATE" else "2026-11-19",
+                eligible_last_session="2026-11-22",
+                listing_exchange="XNAS" if ticker == "WRONG" else "XNYS",
+            )
+            for ticker in ("GOOD", "WRONG", "NODATE", "NOTYPE")
+        ]
+        with ObservationStore(self.database) as store:
+            store.import_run(self.completed(rows), self.manifest)
+            result_by_range = store.current_cik_carries(ranges)
+        self.assertEqual(result_by_range["counts"], {"carried_cik": 1, "missing_cik": 3})
+        self.assertEqual(result_by_range["carried_observations"][0]["range_id"], "GOOD")
+
     def test_imports_completed_individual_report_and_rejects_undated_batch(self):
         request = "GET /v3/reference/tickers/ABC?date=2026-11-27"
         report = {

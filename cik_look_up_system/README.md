@@ -214,14 +214,26 @@ public-ID membership and complete ticker-section coverage are required before th
 source Parquet is opened. A generation mismatch therefore fails without reading or
 rewriting prices.
 
-For each section, the enricher consumes the current SQLite result for every linked
-ticker/date query. One distinct non-null value populates the section; multiple
-distinct values leave that field unresolved rather than choosing one. Existing
-non-null or non-`unknown` Parquet values are retained only when they agree, and a
-conflict aborts publication. The six existing fields populated are CIK, composite
-FIGI, share-class FIGI, company name, security type and exchange. Active status
-remains in SQLite because the Bloodhound 18-column schema has no active-status
-column.
+The enricher consumes the current SQLite result for each linked ticker and date.
+For assessed listing ranges, attributed NYSE and Nasdaq tape observations bound
+exchange slices. Two agreeing points support the interval between them when no
+intervening observation contradicts them. A single point supports its own session.
+Unknown tape and conflicting evidence break the inference. A missing reference
+result leaves supported exchange available. Matching dated reference observations
+inside the slice provide CIK, FIGIs, company name and security type. For a missing
+field, the enricher can carry an agreed value from completed links for the same
+ticker section and exchange. CIK and security type can also carry across supported
+NYSE and Nasdaq slices within one ticker section. The enricher can cover a
+newly appended terminal slice when a current active asset snapshot agrees with
+the last observation and the preceding assessment ends at that observation.
+Outside supported slices, a dated reference result supplies only its own session.
+Sections without a historical listing assessment retain their section-wide
+reference behavior.
+
+Distinct non-null values in the same scope leave that field unresolved. A contrary
+exchange observation leaves its inferred slice unresolved. Existing non-null or
+non-unknown Parquet values retain their conflict check. Active status remains in
+SQLite because the Bloodhound schema has no active-status column.
 
 The source file is unchanged. The output preserves row order, all numerical columns
 and the 18-column schema, adds provenance to Parquet metadata, and publishes a new
@@ -386,8 +398,12 @@ python3.11 -B super_batch.py --meta-export lineage_export/manifest.json
 This runner covers the active selection and every historical range. Active
 observations use the export's latest stored session explicitly, including when all
 active tickers share that date; their full ticker-section starts remain in the plan
-so applicable older observations can be carried. Historical observations retain
-their accepted three-session buffers and short-range midpoint dates.
+so applicable older observations can be carried. For historical sections with
+attributed NYSE or Nasdaq tape, the planner selects query dates within each
+supported listing slice. An applicable carried CIK observation must fall in that
+slice, agree on the exchange and supply a security type. Other sections keep their three-session buffers
+and short-range midpoint rules. A resumed run consumes its saved plan and
+observations under their original scope.
 
 The base planner evaluates every distinct date-eligibility configuration. The
 incremental planner then freezes one current-CIK carry selection for that metadata

@@ -13,11 +13,12 @@ PRODUCTION_POLICY_SCHEMA_VERSION = 4
 PRODUCTION_POLICY_ID = "alpaca_security_correlation"
 PRODUCTION_POLICY_VERSION = "1.0.0"
 PRODUCTION_POLICY_ROLE = "production"
-PRODUCTION_EXECUTION_PROFILE = "correlation_v109_policy_engine"
-PRODUCTION_CORRELATION_VERSION = 109
+PRODUCTION_EXECUTION_PROFILE = "correlation_v110_policy_engine"
+PRODUCTION_CORRELATION_VERSION = 110
 PRODUCTION_LINEAGE_VERSION = 37
 POLICY_PROVENANCE_LINEAGE_VERSION = 34
-PRODUCTION_POLICY_SEMANTIC_SHA256 = "42218b2197ba9f1fc5987842efd1afae26b35550f04ff29d17844bb502e698f5"
+PRODUCTION_POLICY_SEMANTIC_SHA256 = "372784dbe3b55dbd2851678bba33cd80bad1a8dbe465300fb217bec6d074857e"
+RETAINED_V109_SEMANTIC_SHA256 = "42218b2197ba9f1fc5987842efd1afae26b35550f04ff29d17844bb502e698f5"
 RETAINED_V108_SEMANTIC_SHA256 = "47353ae8fe90711f06264cda2e3fc00f3d479fb003704b07f766b676a227b075"
 RETAINED_V107_SEMANTIC_SHA256 = "f4c30e1d3183d1ede1695bf274733f99e9afe294b9f2499972f755ec2de0cddf"
 RETAINED_V106_SEMANTIC_SHA256 = "0713c85aa7aa7b3a07a922ef051f614c25ca3b210a7581a9926b368e75c9a8a1"
@@ -192,6 +193,7 @@ def retained_v79_policy(provenance: Any) -> bool:
             (107, 37),
             (108, 37),
             (109, 37),
+            (110, 37),
         }
         and valid_policy_provenance(provenance)
         and all(provenance.get(key) == value for key, value in frozen.items())
@@ -241,6 +243,7 @@ def retained_v80_policy(provenance):
             (107, 37),
             (108, 37),
             (109, 37),
+            (110, 37),
         }
         and valid_policy_provenance(provenance)
         and all(provenance.get(key) == value for key, value in frozen.items())
@@ -286,6 +289,7 @@ def retained_v81_policy(provenance):
             (107, 37),
             (108, 37),
             (109, 37),
+            (110, 37),
         }
         and valid_policy_provenance(provenance)
         and all(provenance.get(key) == value for key, value in frozen.items())
@@ -334,6 +338,7 @@ def retained_v82_policy(provenance):
             (107, 37),
             (108, 37),
             (109, 37),
+            (110, 37),
         }
         and valid_policy_provenance(provenance)
         and all(provenance.get(key) == value for key, value in frozen.items())
@@ -377,6 +382,7 @@ def retained_v83_policy(provenance):
             (107, 37),
             (108, 37),
             (109, 37),
+            (110, 37),
         }
         and valid_policy_provenance(provenance)
         and all(provenance.get(key) == value for key, value in frozen.items())
@@ -419,6 +425,7 @@ def retained_v84_policy(provenance):
             (107, 37),
             (108, 37),
             (109, 37),
+            (110, 37),
         }
         and valid_policy_provenance(provenance)
         and all(provenance.get(key) == value for key, value in frozen.items())
@@ -460,6 +467,7 @@ def retained_v85_policy(provenance):
             (107, 37),
             (108, 37),
             (109, 37),
+            (110, 37),
         }
         and valid_policy_provenance(provenance)
         and all(provenance.get(key) == value for key, value in frozen.items())
@@ -500,6 +508,7 @@ def retained_v86_policy(provenance):
             (107, 37),
             (108, 37),
             (109, 37),
+            (110, 37),
         }
         and valid_policy_provenance(provenance)
         and all(provenance.get(key) == value for key, value in frozen.items())
@@ -539,6 +548,7 @@ def retained_v87_policy(provenance):
             (107, 37),
             (108, 37),
             (109, 37),
+            (110, 37),
         }
         and valid_policy_provenance(provenance)
         and all(provenance.get(key) == value for key, value in frozen.items())
@@ -577,6 +587,7 @@ def retained_v88_policy(provenance):
             (107, 37),
             (108, 37),
             (109, 37),
+            (110, 37),
         }
         and valid_policy_provenance(provenance)
         and all(provenance.get(key) == value for key, value in frozen.items())
@@ -614,6 +625,7 @@ def retained_v89_policy(provenance):
             (107, 37),
             (108, 37),
             (109, 37),
+            (110, 37),
         }
         and valid_policy_provenance(provenance)
         and all(provenance.get(key) == value for key, value in frozen.items())
@@ -650,6 +662,7 @@ def retained_v90_policy(provenance):
             (107, 37),
             (108, 37),
             (109, 37),
+            (110, 37),
         }
         and valid_policy_provenance(provenance)
         and all(provenance.get(key) == value for key, value in frozen.items())
@@ -685,6 +698,7 @@ def retained_v91_policy(provenance):
             (107, 37),
             (108, 37),
             (109, 37),
+            (110, 37),
         }
         and valid_policy_provenance(provenance)
         and all(provenance.get(key) == value for key, value in frozen.items())
@@ -719,6 +733,7 @@ def retained_v92_policy(provenance):
             (107, 37),
             (108, 37),
             (109, 37),
+            (110, 37),
         }
         and valid_policy_provenance(provenance)
         and all(provenance.get(key) == value for key, value in frozen.items())
@@ -752,6 +767,7 @@ def retained_v93_policy(provenance):
             (107, 37),
             (108, 37),
             (109, 37),
+            (110, 37),
         }
         and valid_policy_provenance(provenance)
         and all(provenance.get(key) == value for key, value in frozen.items())
@@ -951,6 +967,19 @@ def retained_v108_policy(provenance):
         "execution_profile": "correlation_v108_policy_engine",
         "implementation": {"correlation_version": 108, "lineage_version": 37},
         "semantic_sha256": RETAINED_V108_SEMANTIC_SHA256,
+    }
+    return valid_policy_provenance(provenance) and all(
+        provenance.get(key) == value for key, value in frozen.items()
+    )
+
+
+def retained_v109_policy(provenance):
+    """Keep completed decisions from before the bounded rename-episode rule."""
+    frozen = {
+        **expected_policy_identity(),
+        "execution_profile": "correlation_v109_policy_engine",
+        "implementation": {"correlation_version": 109, "lineage_version": 37},
+        "semantic_sha256": RETAINED_V109_SEMANTIC_SHA256,
     }
     return valid_policy_provenance(provenance) and all(
         provenance.get(key) == value for key, value in frozen.items()

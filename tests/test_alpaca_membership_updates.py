@@ -244,11 +244,11 @@ class MembershipUpdateTests(TestCase):
         completed = {"store": "/synthetic", "plan": trace}
         with patch.object(component_refinement, "refine", side_effect=AssertionError("accepted plan replay")):
             _, accepted = membership_updates.apply_completed(
-                reports, {**selected, "membership_version": 109}, completed
+                reports, {**selected, "membership_version": 110}, completed
             )
             self.assertIs(accepted, trace)
             with self.assertRaisesRegex(LineageError, "membership policy changed"):
-                membership_updates.apply_completed(reports, {**selected, "membership_version": 110}, completed)
+                membership_updates.apply_completed(reports, {**selected, "membership_version": 111}, completed)
 
     def test_missing_edges_preserve_accepted_owner_and_cached_negative(self):
         reports, evidence, _, controls, plan, ruleset = fixture()
