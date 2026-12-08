@@ -295,5 +295,10 @@
     "modifications": [
       "Resolve missing selected sessions in pricing check using the same generation-bound historical and successor ticker evidence as daily maintenance."
     ]
+  },
+  {
+    "modifications": [
+      "Allow an explicit lineage group selection to retry blocked work using the shared update retry policy."
+    ]
   }
 ]

@@ -1,8 +1,12 @@
 """Carry the split-timing producer's three witnessed sessions across full lineage builds."""
 
-from libs.alpaca_pricing_download.contract import ADJUSTMENTS
+from bisect import bisect_left
+from datetime import date, timedelta
 
-from .contract import RecoveryRequired
+from libs.alpaca_pricing_download.contract import ADJUSTMENTS, NEW_YORK, timestamp
+from libs.common.debug_trace import event
+
+from .contract import RecoveryRequired, document_digest
 from .resume import continuing_request
 
 _NO_CONTRIBUTION = dict.fromkeys(ADJUSTMENTS, ())
@@ -110,3 +114,126 @@ def require_rebuilt_timing(previous, receipt, source, intervals):
                     else "ownership or numerical selection changed"
                 )
                 raise RecoveryRequired(f"split timing {reason}; selected pricing recovery required")
+
+
+def replace_rebuilt_timing(store, previous, receipt, source, pricing, pid, interval):
+    """Reassess changed witness prices from the already assembled sole contributor."""
+    from libs.alpaca_pricing_download.dated_publication import acquire_selected
+    from libs.alpaca_pricing_download.dated_rename import UnsupportedInterval
+
+    from .dated_price_publication import _action_binding_applies, action_window
+
+    name = interval["symbol"]
+    first, pivot, last = (interval[key] for key in ("witness_start", "first", "witness_end"))
+    if (
+        pricing is None
+        or source is None
+        or interval["members"] != [name]
+        or interval["unavailable"]
+        or receipt["input_sources"] != {name: pricing.source_sha256}
+        or receipt.get("unavailable_pricing")
+        or receipt["source_sha256"] != pricing.source_sha256
+        or previous["source_sha256"] == pricing.source_sha256
+        or not continuing_request(source, previous)
+    ):
+        event(
+            "split_timing_replacement_blocked",
+            reason="source_binding",
+            has_materialized_input=pricing is not None,
+            current_sources=receipt["input_sources"],
+            prior_members=interval["members"],
+        )
+        return None
+    changed = next(
+        (
+            change["changed_from"]
+            for change in source.get("history_changes", ())
+            if change["source_sha256"] == previous["source_sha256"]
+        ),
+        None,
+    )
+    if changed is None or changed > last:
+        event("split_timing_replacement_blocked", reason="pricing_ancestry", changed_from=changed)
+        return None
+
+    prior_members = next(
+        (
+            set(item["member_alpaca_asset_ids"])
+            for item in previous.get("identity_memberships", ())
+            if item["security_id"] == pid
+        ),
+        set(),
+    )
+    if prior_members:
+        successors = [
+            item["security_id"]
+            for item in receipt.get("identity_memberships", ())
+            if prior_members.issubset(item["member_alpaca_asset_ids"])
+        ]
+        if len(successors) != 1:
+            event(
+                "split_timing_replacement_blocked",
+                reason="identity_membership",
+                previous=previous.get("identity_memberships", ()),
+                current=receipt.get("identity_memberships", ()),
+            )
+            return None
+        pid = successors[0]
+
+    selected = dict.fromkeys(ADJUSTMENTS, (name,))
+    for day in (first, pivot, last):
+        handoff = receipt.get("assignment_handoffs", {}).get(_partition(receipt, day), {})
+        choices = _choices(handoff, day, pid)
+        if choices != selected:
+            event("split_timing_replacement_blocked", reason="assignment", day=day, choices=choices)
+            return None
+    if not _action_binding_applies(previous, receipt, interval):
+        event("split_timing_replacement_blocked", reason="provider_action")
+        return None
+
+    binding = {
+        "store": str(store),
+        "public_id": pid,
+        "cut": pivot,
+        "repair_kind": "split_timing",
+        "decision_generation": document_digest(
+            {"previous_token": interval["token"], "pricing": pricing.source_sha256}
+        ),
+    }
+
+    def inputs():
+        end = (date.fromisoformat(last) + timedelta(days=1)).isoformat()
+        fields = ("timestamp", "open", "high", "low", "close", "volume", "trade_count", "vwap")
+        views, converted = {}, {}
+        for mode, rows in pricing.views.items():
+            if id(rows) not in converted:
+                start, stop = bisect_left(rows, (first,)), bisect_left(rows, (end,))
+                converted[id(rows)] = {
+                    "bars": [
+                        {
+                            **dict(zip(fields, row, strict=True)),
+                            "session": timestamp(row[0]).astimezone(NEW_YORK).date().isoformat(),
+                            "tickers": [name],
+                        }
+                        for row in rows[start:stop]
+                    ]
+                }
+            views[mode] = converted[id(rows)]
+        return {"views": views, "actions": list(action_window(receipt["evidence"], first, last))}
+
+    try:
+        result = acquire_selected(store, binding, inputs, None)
+    except UnsupportedInterval as error:
+        raise RecoveryRequired(f"split timing replacement is unsupported: {error}") from error
+    if (
+        (result["first"], result["cut"], result["witness_end"]) != (pivot, interval["cut"], last)
+        or result["witnesses"] != [first, last]
+        or result["symbol"] != name
+    ):
+        raise RecoveryRequired("split timing replacement changed its selected witness scope")
+    return {
+        **interval,
+        "public_id": pid,
+        "token": result["token"],
+        "source_decision": result["source_decision"],
+    }

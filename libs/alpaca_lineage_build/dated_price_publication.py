@@ -110,7 +110,7 @@ def continue_closed(previous, receipt, first_changed):
         receipt[FIELD] = retained
 
 
-def retain(previous, receipt, *, continued=False, full_materialization=False, source=None):
+def retain(previous, receipt, *, continued=False, full_materialization=False, source=None, rebuild_timing=None):
     """Numerical selections cannot be introduced by copying or editing metadata."""
     old = (previous or {}).get(FIELD, {})
     candidate = receipt.get(FIELD, {})
@@ -125,6 +125,7 @@ def retain(previous, receipt, *, continued=False, full_materialization=False, so
     if any(interval != old.get(pid) for pid, interval in retained.items()):
         raise LineageError("changed dated price selection requires its owning publication")
     required = {}
+    replacements = set()
     if full_materialization:
         from .retired_unit import require_rebuilt_pricing
         from .split_timing import require_rebuilt_timing
@@ -137,8 +138,23 @@ def retain(previous, receipt, *, continued=False, full_materialization=False, so
         timing = {
             pid: interval for pid, interval in old.items() if interval.get("repair_kind") == "split_timing"
         }
-        if timing and not same:
-            require_rebuilt_timing(previous, receipt, source, timing)
+        if not same:
+            retained = {pid: item for pid, item in retained.items() if pid not in timing}
+            reassessed = {}
+            for pid, interval in timing.items():
+                try:
+                    require_rebuilt_timing(previous, receipt, source, {pid: interval})
+                except RecoveryRequired:
+                    replacement = rebuild_timing(pid, interval) if rebuild_timing is not None else None
+                    if replacement is None:
+                        raise
+                    interval = replacement
+                    replacements.add(interval["public_id"])
+                current_id = interval.get("public_id", pid)
+                if current_id in reassessed:
+                    raise RecoveryRequired("multiple split timing corrections select the same owner")
+                reassessed[current_id] = interval
+            timing = reassessed
         required = {**retired, **timing}
         retained = {**retained, **required}
     if retained:
@@ -147,7 +163,7 @@ def retain(previous, receipt, *, continued=False, full_materialization=False, so
             for pid, interval in retained.items()
             if set(interval["members"]) == receipt["input_sources"].keys()
             and set(interval["unavailable"]) == receipt.get("unavailable_pricing", {}).keys()
-            and _action_binding_applies(previous, receipt, interval)
+            and (pid in replacements or _action_binding_applies(previous, receipt, interval))
         }
     if required.keys() - retained.keys():
         raise RecoveryRequired("dated price binding changed; selected pricing recovery required")

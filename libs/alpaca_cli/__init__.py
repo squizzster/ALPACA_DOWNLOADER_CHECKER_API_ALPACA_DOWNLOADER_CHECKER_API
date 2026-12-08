@@ -25,7 +25,7 @@ from libs.common.work_scope import UnexpectedStoreWork
 
 from .registry_commit import commit_registry
 
-VERSION = 57
+VERSION = 58
 REPOSITORY = Path(__file__).resolve().parents[2]
 # CLI defaults live here; acquisition consumes the parsed store and worker count.
 DEFAULT_STORE = REPOSITORY / "data_pricing"
@@ -394,6 +394,7 @@ def build_parser():
             _selection(p)
             _dates(p, start=False, pricing=True)
             p.add_argument("--no-pricing-acquisition", action="store_true")
+            p.add_argument("--retry-blocked", action="store_true", help="retry blocked work in selected groups")
         elif name == "repair-occupation":
             p.add_argument("--public-id", required=True, help="one published owner with suspected ticker reuse")
         elif name == "repair-overlap":
@@ -762,14 +763,22 @@ def dispatch(args):
 
             return output_evidence(args.store, args.symbol, offline=True)
         end = _pricing_end(args)
+        selected_symbols = symbols(args)
+        if args.retry_blocked and not selected_symbols:
+            raise ValueError("lineage --retry-blocked requires an explicit symbol selection")
         pricing, identity = clients()
         from libs.alpaca_lineage_build.pipeline import run_lineage
         from libs.alpaca_lineage_build.registration import standalone_registration
 
-        with standalone_registration(args.store, end, registry=DEFAULT_REGISTRY) as (register, policy):
+        with standalone_registration(
+            args.store,
+            end,
+            registry=DEFAULT_REGISTRY,
+            **({"retry_blocked": True} if args.retry_blocked else {}),
+        ) as (register, policy):
             result = run_lineage(
                 args.store,
-                symbols(args),
+                selected_symbols,
                 identity_client=identity,
                 pricing_client=None if args.no_pricing_acquisition else pricing,
                 refresh=operation == "refresh",

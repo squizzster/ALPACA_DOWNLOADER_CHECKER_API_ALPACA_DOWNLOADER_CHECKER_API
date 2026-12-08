@@ -314,7 +314,8 @@ approval stays generation-bound after summary removal.
 
 If the outstanding work is lineage publication for known tickers, one
 `./alpaca-cli-eod lineage update --symbol TICKER_A --symbol TICKER_B --through YYYY-MM-DD`
-selects their complete indexed groups. Standalone lineage reports any outstanding pricing coverage or
+selects their complete indexed groups. Add `--retry-blocked` to that selected invocation when its
+recorded work is blocked and the owning recovery is available. Standalone lineage reports any outstanding pricing coverage or
 history check for the daily update to finish. To resume an interrupted daily update, run
 `./alpaca-cli-eod update --through YYYY-MM-DD` with its original cutoff. When prices already cover
 that cutoff, pending lineage can reuse its saved matching price check while its recorded bindings apply.

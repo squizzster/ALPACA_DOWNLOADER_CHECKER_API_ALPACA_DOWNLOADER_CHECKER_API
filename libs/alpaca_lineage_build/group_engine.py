@@ -187,6 +187,7 @@ def publish_completed_group(
             checks=checks,
             previous=previous,
             sources=sources,
+            **({"pricing_inputs": inputs} if inputs is not None else {}),
             continued=publication.reused_closed_boundaries,
             **({"expanded_prefixes": publication.expanded_prefixes} if publication.expanded_prefixes else {}),
             full_materialization=not (publication.reused_decision or publication.reused_closed_boundaries),
@@ -1597,6 +1598,7 @@ def process_group(
                                 completion["publish_args"] = {
                                     "acquisition_waves": acquisition_waves,
                                     "checks": checks,
+                                    "inputs": planned_inputs,
                                     "notices": notices,
                                     "previous": previous,
                                     "pricing_replacements": pricing_replacements,

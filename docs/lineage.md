@@ -387,7 +387,11 @@ fragment or records insufficient support. Changed relevant actions/price window 
 carries a one-session correction when witness contributors retain prices, owner, trading label, selection and terms.
 Changed peers can carry when completed choices exclude them on every affected witness both before and after change.
 A complete legacy ownership handoff can establish absence throughout its partition. Incompatible/unknown witness
-bindings require pricing recovery before publication.
+bindings require pricing recovery before publication. If a replacement changed the witness prices
+and all eight views still select the same sole contributor and label under the same provider
+action, lineage can use the prior owner or its unique current successor containing all accepted
+asset IDs. Lineage passes the newly assembled three-session window to the pricing repair producer. The
+lineage journal selects the completed replacement alongside the current source and assignments.
 
 `pricing review-historical-split-basis` reviews a flagged day before the published ticker traded under its name.
 Single-session market actions select candidate terms. Literal raw OHLC, VWAP, volume and trade count must identify

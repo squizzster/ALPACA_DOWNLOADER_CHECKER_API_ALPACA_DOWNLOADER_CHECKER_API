@@ -1027,6 +1027,7 @@ def publish(
     selection_inputs=None,
     continued=False,
     full_materialization=False,
+    pricing_inputs=None,
     expanded_prefixes=(),
     completed_overlap=None,
     completed_occupation=None,
@@ -1303,6 +1304,7 @@ def publish(
         from .dated_price_publication import FIELD as DATED_PRICES
         from .dated_price_publication import TOKENS as DATED_TOKENS
         from .dated_price_publication import retain
+        from .split_timing import replace_rebuilt_timing
 
         source_continued = continued and symbol not in expanded_prefixes
         if old and old.get(occupation_storage.FIELD):
@@ -1321,6 +1323,15 @@ def publish(
             continued=source_continued,
             full_materialization=full_materialization or symbol in expanded_prefixes,
             source=(sources or {}).get(symbol),
+            rebuild_timing=lambda pid, interval: replace_rebuilt_timing(
+                store,
+                old,
+                receipt,
+                (sources or {}).get(symbol),
+                (pricing_inputs or {}).get(symbol),
+                pid,
+                interval,
+            ),
         )
         if completed_overlap is not None:
             from .duplicate_history import retain_selected_fragments

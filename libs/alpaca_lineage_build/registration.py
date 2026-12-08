@@ -37,14 +37,14 @@ def command_policy(store, end_date, *, state=None, context=None, retry_blocked=F
 
 
 @contextmanager
-def standalone_registration(store, end_date, *, registry=DEFAULT_REGISTRY):
+def standalone_registration(store, end_date, *, registry=DEFAULT_REGISTRY, retry_blocked=False):
     """Require explicit initialization; serialize with daily update orchestration."""
     context = accept_context(store)
     store = Path(store).absolute()
     context.accept_store()
     with universe_state.update_lock(store):
         state = universe_state.read_state(store)
-        policy = command_policy(store, end_date, state=state, context=context)
+        policy = command_policy(store, end_date, state=state, context=context, retry_blocked=retry_blocked)
         registered = set(load_labels(registry))
         if state["registration_pending"]:
             universe_state.register(store, registry=registry)

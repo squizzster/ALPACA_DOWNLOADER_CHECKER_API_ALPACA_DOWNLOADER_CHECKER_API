@@ -3,6 +3,7 @@
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
@@ -10,6 +11,7 @@ from test_alpaca_shifted_split import DAYS, fixture
 
 from libs.alpaca_lineage_build import dated_price_publication as lineage
 from libs.alpaca_lineage_build.contract import RecoveryRequired
+from libs.alpaca_lineage_build.split_timing import replace_rebuilt_timing
 from libs.alpaca_pricing_download import dated_publication as pricing
 from libs.alpaca_pricing_download.contract import ADJUSTMENTS
 from libs.alpaca_pricing_download.dated_rename import UnsupportedInterval
@@ -178,6 +180,51 @@ class RebuiltSplitTimingTests(TestCase):
                 self.run.update(owner=self.pid, tickers=["NEWSEC"])
                 with self.assertRaises(RecoveryRequired):
                     self.rebuild()
+
+    def test_changed_single_source_reselects_only_the_materialized_witness(self):
+        views, actions = fixture("NEWSEC")
+        self.source["history_changes"][0]["changed_from"] = DAYS[0]
+        self.old["evidence"] = self.new["evidence"] = {"corporate_actions": actions}
+        self.item["cut"] = DAYS[2]
+        self.item["public_id"] = self.pid
+        self.old["identity_memberships"] = [{"security_id": self.pid, "member_alpaca_asset_ids": ["original"]}]
+        successor = "2" * 64
+        self.new["identity_memberships"] = [
+            {"security_id": successor, "member_alpaca_asset_ids": ["original", "additional"]},
+        ]
+        self.run["owner"] = successor
+        fields = ("timestamp", "open", "high", "low", "close", "volume", "trade_count", "vwap")
+        priced = SimpleNamespace(
+            source_sha256="new",
+            views={
+                view: tuple(tuple(row[field] for field in fields) for row in value["bars"])
+                for view, value in views.items()
+            },
+        )
+        with TemporaryDirectory() as folder:
+            store = Path(folder)
+            (store / "end_of_day/pricing").mkdir(parents=True)
+
+            def recover(pid, interval):
+                return replace_rebuilt_timing(store, self.old, self.new, self.source, priced, pid, interval)
+
+            lineage.retain(
+                self.old, self.new, full_materialization=True, source=self.source, rebuild_timing=recover
+            )
+            replacement = self.new[lineage.FIELD].pop(successor)
+            self.assertEqual(replacement["public_id"], successor)
+            self.assertNotEqual(replacement["token"], self.item["token"])
+            self.assertEqual(replacement["members"], self.item["members"])
+            with patch(
+                "libs.alpaca_pricing_download.shifted_split.assess",
+                side_effect=AssertionError("completed replacement recalculated"),
+            ):
+                self.assertEqual(recover(self.pid, self.item), replacement)
+            self.new["identity_memberships"][0]["member_alpaca_asset_ids"] = ["additional"]
+            self.assertIsNone(recover(self.pid, self.item))
+            self.new["identity_memberships"][0]["member_alpaca_asset_ids"].append("original")
+            self.run["owner"] = "different-owner"
+            self.assertIsNone(recover(self.pid, self.item))
 
     def test_new_assignment_partition_cannot_introduce_a_witness(self):
         self.old["anchor_month"] = "2026-02"
