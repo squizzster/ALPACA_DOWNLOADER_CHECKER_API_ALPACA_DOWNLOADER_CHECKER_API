@@ -25,7 +25,7 @@ from libs.common.work_scope import UnexpectedStoreWork
 
 from .registry_commit import commit_registry
 
-VERSION = 58
+VERSION = 59
 REPOSITORY = Path(__file__).resolve().parents[2]
 # CLI defaults live here; acquisition consumes the parsed store and worker count.
 DEFAULT_STORE = REPOSITORY / "data_pricing"
@@ -782,6 +782,7 @@ def dispatch(args):
                 identity_client=identity,
                 pricing_client=None if args.no_pricing_acquisition else pricing,
                 refresh=operation == "refresh",
+                acknowledge_published_dependencies=operation == "update",
                 end_date=end,
                 register_discoveries=register,
                 work_policy=policy,

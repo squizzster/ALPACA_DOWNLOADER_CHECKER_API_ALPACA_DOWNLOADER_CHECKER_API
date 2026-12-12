@@ -33,7 +33,7 @@ from .contract import (
     json_bytes,
     timestamp,
 )
-from .endpoints import merge_ranges, validator_endpoints
+from .endpoints import merge_ranges, validate_comparison_mappings, validator_endpoints
 
 STORE_DOCUMENT = {
     "schema_version": 3,
@@ -97,7 +97,7 @@ def trace_source_selection(source, generation, *, symbol, reason):
     )
 
 
-def regular_path(root: Path, relative: str, *, published=False) -> Path:
+def regular_path(root: Path, relative: str, *, published=False, dated_members=()) -> Path:
     """Confine names lexically; only unselected paths need filesystem inspection."""
     # The producer checks destinations before publication. published=True is
     # for names selected by that completed boundary: keep lexical confinement,
@@ -110,7 +110,7 @@ def regular_path(root: Path, relative: str, *, published=False) -> Path:
         or any(p in (".", "..") for p in parts)
     ):
         raise DownloadError(f"unsafe pricing path: {relative!r}")
-    check_path(root / relative)
+    check_path(root / relative, dated_members=dated_members)
     path = root
     for part in parts:
         path = path / part
@@ -268,6 +268,8 @@ def load_source(root: Path, symbol: str) -> dict | None:
     if not isinstance(request, dict) or not isinstance(request.get("end_exclusive"), str):
         raise DownloadError("invalid pricing source request receipt")
     end = timestamp(request["end_exclusive"])
+    if "comparison_mappings" in source:
+        validate_comparison_mappings(source["comparison_mappings"], request.get("asof"))
     expected = boundary_paths(source.get("anchor_month", ""))
     boundaries = source.get("boundaries")
     if not isinstance(boundaries, dict) or set(boundaries) != set(expected):

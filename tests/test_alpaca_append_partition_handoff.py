@@ -4,18 +4,148 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from test_alpaca_durable_maintenance import fixture
+from test_alpaca_durable_maintenance import (
+    ActionCatalogueClient,
+    ProcessInterrupted,
+    fixture,
+    rename,
+    seed_group,
+)
 from test_alpaca_lineage_build import asset
-from test_alpaca_pricing_download import bar
+from test_alpaca_pricing_download import FakeClient, bar
 from test_alpaca_universe_update import CatalogueClient
 
-from libs.alpaca_lineage_build import storage, update
-from libs.alpaca_pricing_download import handoff
+from libs.alpaca_lineage_build import pipeline, refresh, storage, update
+from libs.alpaca_lineage_build.context import accept_context
+from libs.alpaca_pricing_download import acquire, download, handoff
+from libs.alpaca_pricing_download import refresh as pricing_refresh
 from libs.alpaca_pricing_download.download import read_pricing_views
 from libs.alpaca_pricing_download.storage import load_source
 
 
 class AppendPartitionHandoffTests(unittest.TestCase):
+    def test_correction_dependency_consumes_daily_comparison_and_decoded_peer(self):
+        with fixture() as case:
+            case.store = seed_group(case)
+            assets = {s: asset(s) for s in ("AAA", "BBB")}
+            case.identity = ActionCatalogueClient(
+                list(assets.values()), [rename()], exact={**assets, "111111111": assets["BBB"]}
+            )
+            case.live = {
+                "AAA": [{**case.old[0], "v": 12345}, case.old[-1], bar("2026-10-19")],
+                "BBB": [*case.old, bar("2026-10-19")],
+            }
+            read, opened = handoff.read_artifact, set()
+
+            def once(path, **kwargs):
+                key = path, kwargs["selector_sha256"]
+                self.assertNotIn(key, opened, "materialized dependency partition reopened")
+                opened.add(key)
+                return read(path, **kwargs)
+
+            with (
+                patch.object(handoff, "read_artifact", side_effect=once),
+                patch.object(
+                    pricing_refresh, "fetch_history", side_effect=AssertionError("repeated comparison")
+                ),
+                patch.object(download, "fetch_history", side_effect=AssertionError("repeated comparison")),
+            ):
+                result = case.update("2026-10-20")
+            self.assertTrue(result["complete"], result)
+            self.assertEqual(result["pending_work"], 0)
+            self.assertTrue(result["stages"]["serving_catalogue"]["complete"])
+            self.assertTrue(any("BBB" in path.parts for path, _ in opened))
+            self.assertCountEqual(
+                [
+                    (page["start"][:10], page["adjustment"], page["asof"])
+                    for page in case.pages
+                    if "BBB" in page["symbols"].split(",")
+                ],
+                [
+                    ("2016-01-04", "all", "2026-10-17"),
+                    ("2026-10-16", "all", "2026-10-17"),
+                    ("2026-10-17", "raw", "2026-10-20"),
+                    ("2026-10-17", "all", "2026-10-20"),
+                ],
+            )
+            for rows in read_pricing_views(case.store, "BBB").values():
+                self.assertEqual([row[0][:10] for row in rows], ["2016-01-04", "2026-10-16", "2026-10-19"])
+
+    def test_interrupted_dependency_binds_daily_comparison_to_its_selected_advance(self):
+        for change in (None, "generation", "mapping", "target", "route"):
+            with self.subTest(change=change), fixture() as case:
+                context = accept_context(case.store)
+                case.live["AAA"] = [*case.old, bar("2026-10-19")]
+                checked = refresh.refresh_existing(
+                    case.store,
+                    pricing_client=case.pricing,
+                    identity_client=case.identity,
+                    end_date="2026-10-20",
+                    context=context,
+                    on_ready=lambda ready: None,
+                )
+                self.assertTrue(checked["complete"], checked)
+                prior = context.history_comparisons["AAA"]
+                if change == "route":
+                    context.cache_history(
+                        "comparison",
+                        "AAA",
+                        (*prior, context.index["symbols"]["AAA"]["sha256"]),
+                        context.history_scope("comparison", "AAA", prior),
+                    )
+
+                def advance(target):
+                    return pipeline._select_dependency_suffixes(
+                        case.store,
+                        {"AAA": {"AAA", "BBB"}},
+                        target,
+                        index=context.index,
+                        client=case.pricing,
+                        context=context,
+                        progress=None,
+                        work_policy=None,
+                        empty_suffixes=set(),
+                    )
+
+                case.pages.clear()
+                with (
+                    patch.object(download, "publish_acquired", side_effect=ProcessInterrupted),
+                    self.assertRaises(ProcessInterrupted),
+                ):
+                    advance("2026-10-20")
+                self.assertEqual([p["adjustment"] for p in case.pages], ["raw", "all"])
+                case.pages.clear()
+                if change in ("generation", "mapping"):
+                    rows = [case.old[0], bar("2026-10-15"), case.old[-1]] if change == "generation" else case.old
+                    download.download_pricing(
+                        case.store,
+                        "AAA",
+                        "2026-10-17",
+                        client=FakeClient(rows),
+                        refresh_all=True,
+                        mapping_asof="2019-01-01" if change == "mapping" else None,
+                    )
+                    case.live["AAA"] = [*rows, bar("2026-10-19")]
+                if change == "route":
+                    context.index["symbols"]["AAA"]["sha256"] = "b" * 64
+                target = "2026-10-21" if change == "target" else "2026-10-20"
+                with patch.object(acquire, "read_validator", wraps=acquire.read_validator) as validator:
+                    result = advance(target)
+                self.assertEqual(result["failed"], 0, result)
+                self.assertEqual(validator.call_count, int(change in ("generation", "mapping", "target")))
+                if change is None:
+                    self.assertEqual(case.pages, [])
+                    self.assertIs(context.pricing().approved_appends["AAA"].comparison, prior[2])
+                else:
+                    historical = [p for p in case.pages if p["start"][:10] < "2026-10-17"]
+                    self.assertEqual([p["adjustment"] for p in historical], ["all", "all"])
+                    self.assertEqual(len(case.pages), 2 if change == "route" else 4)
+                    self.assertEqual(
+                        {p["asof"] for p in case.pages}, {"2019-01-01" if change == "mapping" else target}
+                    )
+                for rows in read_pricing_views(case.store, "AAA").values():
+                    self.assertEqual(rows[-1][0][:10], "2026-10-19")
+
     def test_new_lineage_bodies_cross_json_to_serving_without_rereads(self):
         with fixture() as case:
             case.records[:] = [asset("AAA")]

@@ -185,6 +185,7 @@ def publish_completed_group(
             boundaries,
             notices,
             checks=checks,
+            effects=effects,
             previous=previous,
             sources=sources,
             **({"pricing_inputs": inputs} if inputs is not None else {}),
@@ -741,8 +742,17 @@ def process_group(
             return incomplete_history_group(seed, group, restricted_history)
         with storage.pricing_locks(store, group, known=index["symbols"]) as locked:
             checks = services.read_checks(store, locked)
-            sources = services.current_sources(store, locked, known=index["symbols"])
-            selected = {name: storage.document_digest(source) for name, source in sources.items()}
+            if work_policy is not None and any(
+                work_policy.work.get(name, {}).get("covered_history") for name in group
+            ):
+                # One selected retry, never a cache of all update manifests.
+                selected = {}
+                sources = services.current_sources(
+                    store, locked, known=index["symbols"], resume_generations=selected
+                )
+            else:
+                sources = services.current_sources(store, locked, known=index["symbols"])
+                selected = {name: storage.document_digest(source) for name, source in sources.items()}
             if work_policy is not None:
                 work_policy.recover_continued_advances(sources, selected)
             if retained_recovery is not None:
@@ -1606,6 +1616,8 @@ def process_group(
                                     "sources": sources,
                                     "unavailable": unavailable,
                                 }
+                            else:
+                                completion["publish_args"].update(checks=checks, notices=notices)
                             result = publish_completed_group(
                                 CompletedGroupPublication(**completion["publication"]),
                                 **completion["publish_args"],

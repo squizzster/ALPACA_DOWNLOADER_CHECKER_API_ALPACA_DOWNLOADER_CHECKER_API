@@ -302,12 +302,98 @@ def _successor_scope(receipt, asof):
     )
 
 
+def _own_label_mapping(receipt, asof):
+    """Identify the same-label owner and whether its prior rolling date is usable."""
+    request = receipt.get("pricing_request") or {}
+    prior = request.get("asof")
+    symbol = receipt["symbol"]
+    evidence = receipt.get("evidence", {})
+    if (
+        not prior
+        or not asof
+        or prior > asof
+        or prior != (request.get("end_exclusive") or "")[:10]
+        or request.get("symbol") != symbol
+        or any(
+            symbol in (change["old_symbol"], change["new_symbol"])
+            for change in evidence.get("symbol_changes", ())
+        )
+    ):
+        return None
+    exact = [
+        item
+        for item in evidence.get("asset_lookups", ())
+        if item.get("lookup_kind") == "symbol" and item.get("lookup") == symbol
+    ]
+    if len(exact) != 1 or exact[0].get("found") is not True:
+        return None
+    asset = exact[0].get("asset") or {}
+    members = [m for m in receipt.get("identity_memberships", ()) if symbol in m["member_tickers"]]
+    if (
+        asset.get("symbol") != symbol
+        or asset.get("class") != "us_equity"
+        or asset.get("status") not in ("inactive", "active")
+        or not asset.get("id")
+        or len(members) != 1
+        or not members[0].get("security_id")
+        or asset["id"] not in members[0]["member_alpaca_asset_ids"]
+    ):
+        return None
+    mapping = {"symbol": symbol, "asof": prior, "owner": members[0]["security_id"], "asset_id": asset["id"]}
+    return mapping, asset["status"] == "inactive" and prior < asof
+
+
+def _before_split(receipt, day, previous):
+    """Select the pre-split UUID's mapping for an already assigned session."""
+    from libs.alpaca_end_of_day_security_correlation.action_identity import exact_cusip_lookup_asset
+    from libs.alpaca_security_lineage.inference_evidence import provider_actions
+    from libs.common.us_equity_market_session_calendar import surrounding_market_sessions
+
+    evidence = receipt["evidence"]
+    symbol = previous["symbol"]
+    splits = [
+        action
+        for action in provider_actions(evidence)
+        if action.get("action_type") in {"reverse_split", "forward_split"}
+        and action.get("symbol") == symbol
+        and day < (action.get("ex_date") or "") < previous["asof"]
+    ]
+    if len(splits) != 1:
+        return None
+    split = splits[0]
+    old, new = split.get("old_cusip"), split.get("new_cusip")
+    if not old or not new or old == new:
+        return None
+    before = exact_cusip_lookup_asset(evidence, old)
+    after = exact_cusip_lookup_asset(evidence, new)
+    if (
+        not before
+        or not after
+        or before.get("symbol") != symbol
+        or after.get("symbol") != symbol
+        or after["id"] != previous["asset_id"]
+        or before["id"] == after["id"]
+        or [
+            member["security_id"]
+            for member in receipt["identity_memberships"]
+            if before["id"] in member["member_alpaca_asset_ids"]
+        ]
+        != [previous["owner"]]
+    ):
+        return None
+    sessions = surrounding_market_sessions(split["ex_date"])
+    if not sessions or day >= sessions[0]:
+        return None
+    return {**previous, "asof": sessions[0], "asset_id": before["id"]}
+
+
 def route_selector(root, index):
     """Lend selected receipt facts lazily and once per selected lineage generation."""
     from . import storage
 
     receipts = {}
     successors = {}
+    own_labels = {}
 
     def select(symbol, day, source_generation, asof):
         indexed = index["symbols"].get(symbol)
@@ -334,6 +420,24 @@ def route_selector(root, index):
             if scope is not None and scope[0] <= day < scope[1]
             else historical_route(receipt, day, source_generation)
         )
+        if route is None:
+            if key not in own_labels:
+                own_labels[key] = _own_label_mapping(receipt, asof)
+            if own_labels[key] is None:
+                return None
+            previous, allow_rolling = own_labels[key]
+            if day < previous["asof"]:
+                owners = {
+                    item["security_id"]
+                    for item in receipt.get("identity_intervals", ())
+                    if item["from"] <= day <= item["to"]
+                }
+                if owners == {previous["owner"]}:
+                    # A split independently dates the earlier UUID. Today's
+                    # status matters only for the ordinary rolling fallback.
+                    route = _before_split(receipt, day, previous)
+                    if route is None and allow_rolling:
+                        route = previous
         if route is not None:
             return {**route, "lineage_generation": indexed["sha256"]}
         return None

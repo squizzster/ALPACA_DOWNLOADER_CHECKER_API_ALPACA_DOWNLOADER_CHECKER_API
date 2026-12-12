@@ -35,14 +35,66 @@ def checkpoint(store, entry, control, scope, decision, route):
     }
 
 
+def checkpoint_appends(policy, context, publications, entries, index, scopes):
+    """Keep installed children whose group has not yet reached lineage."""
+    from . import universe_state
+
+    approvals = {}
+    for entry in entries:
+        symbol = entry["symbol"]
+        row = publications.get(symbol)
+        if row is None or row.get("mode") != "append":
+            continue
+        item = policy.work.get(symbol, {})
+        indexed = index["symbols"].get(symbol, {})
+        generation = row["source_sha256"]
+        scope = scopes[symbol]
+        if (
+            not item.get("required_history_check")
+            or entry.get("source_sha256") != generation
+            or indexed.get("source_sha256") == generation
+            or not scope.permits(policy.end, item)
+            or pricing_target(item) != policy.end
+            or policy.approved_history_generation(symbol, indexed) != generation
+        ):
+            continue
+        prior = context.history_checks.get(symbol)
+        route = context.check_route(symbol, prior) if prior else None
+        if route is not None and indexed.get("sha256") != route:
+            continue
+        # The comparison was consumed by the append. The new source carries
+        # its own accepted observations, never the parent's comparison rows.
+        control = {k: row[k] for k in ("symbol", "request", "history_start", "source_sha256", "history_changes")}
+        saved = {
+            "version": 2,
+            "obligation_id": item["obligation_id"],
+            "store": str(policy.store),
+            "entry": dict(entry),
+            "publication": control,
+            "target": policy.end,
+            "acquisition_fingerprint": scope.acquisition_fingerprint,
+            "correction_id": item.get("correction_id"),
+            "route_generation": route,
+        }
+        validate(saved)
+        approvals[symbol] = item["obligation_id"], saved
+    if approvals:
+        universe_state.accept_covered_history(policy.store, approvals)
+        for symbol, (_, saved) in approvals.items():
+            policy.work[symbol]["covered_history"] = saved
+
+
 def validate(saved):
     if (
         not isinstance(saved, dict)
         or type(saved.get("version")) is not int
-        or saved["version"] != 1
+        or saved["version"] not in (1, 2)
         or not isinstance(saved.get("entry"), dict)
         or not isinstance(saved.get("publication"), dict)
-        or not isinstance(saved.get("live_all"), (tuple, list))
+        or saved["version"] == 1
+        and not isinstance(saved.get("live_all"), (tuple, list))
+        or saved["version"] == 2
+        and ("live_all" in saved or not saved["publication"].get("history_changes"))
         or not isinstance(saved.get("obligation_id"), str)
         or not saved["obligation_id"]
         or not {"store", "target", "correction_id", "route_generation", "acquisition_fingerprint"}
@@ -134,12 +186,11 @@ def restore(context, saved, entry):
         covered_publication=saved["publication"],
         covered_obligation_id=saved["obligation_id"],
     )
-    decision = HistoryComparison("unchanged", (), tuple(tuple(row) for row in saved["live_all"]))
-    comparison = (dict(entry), generation, decision)
-    if saved["route_generation"] is not None:
-        comparison += (saved["route_generation"],)
-    context.cache_history("comparison", symbol, comparison, scope)
-    context.cache_history("check", symbol, (dict(entry), generation, saved["correction_id"]), scope)
+    route = (saved["route_generation"],) if saved["route_generation"] is not None else ()
+    if saved["version"] == 1:
+        decision = HistoryComparison("unchanged", (), tuple(tuple(row) for row in saved["live_all"]))
+        context.cache_history("comparison", symbol, (dict(entry), generation, decision, *route), scope)
+    context.cache_history("check", symbol, (dict(entry), generation, saved["correction_id"], *route), scope)
 
 
 def pending_plans(store, locked, index, policy, snapshot):

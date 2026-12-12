@@ -28,12 +28,12 @@ from .download import (
     _incremental_endpoints,
     _join,
     acquisition_asof,
+    append_reader,
     publish_acquired,
     request_end,
     updated_boundaries,
 )
 from .endpoints import endpoints_of, session_extent
-from .handoff import load_published_boundary
 from .history_tail import assemble_legacy_tail
 from .responses import CompletedBars, completed_bars
 from .storage import load_source, read_validator, recover, regular_path, ticker_lock, trace_source_selection
@@ -239,17 +239,7 @@ def _publish_append(
                 raise DownloadError(f"{symbol}: append would overlap approved {name} history")
         # Read only the hot month. Approved history is retained, never requested again.
         old_documents = {}
-
-        def read_selected(root, source, kind):
-            boundary = source["boundaries"][kind]
-            key = str(root), kind, boundary["sha256"]
-            held = (retained_partitions or {}).get(key)
-            if held is None:
-                return load_published_boundary(root, source, kind, selected=True, documents=old_documents)
-            views, document = held
-            old_documents[boundary["manifest"]] = document
-            event("append_partition_reuse", symbol=symbol, boundary=kind, boundary_sha256=key[-1])
-            return dict(views)
+        read_selected = append_reader(old_documents, retained_partitions)
 
         anchor = (end - timedelta(days=1)).strftime("%Y-%m")
         selected = _incremental_endpoints(endpoints, views, start)

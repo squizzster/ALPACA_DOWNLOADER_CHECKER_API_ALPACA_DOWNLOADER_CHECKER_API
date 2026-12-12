@@ -12,6 +12,7 @@ from pathlib import Path
 from .debug_trace import event
 
 _active = ContextVar("alpaca_store_work_scopes", default=())
+_DATED_PRICE_FILES = frozenset("dated_intervals.sqlite3" + suffix for suffix in ("", "-journal", "-wal", "-shm"))
 
 
 class UnexpectedStoreWork(BaseException):
@@ -59,7 +60,7 @@ def compact_selection(function):
     return call
 
 
-def check_path(path):
+def check_path(path, *, dated_members=()):
     scopes = _active.get()
     if not scopes:
         return
@@ -84,6 +85,17 @@ def check_path(path):
         }:
             continue  # Fixed compact controls, not a receipt or assignment body.
         store = Path(*parts[:offset])
+        if owner == "pricing" and symbol in _DATED_PRICE_FILES and offset + 3 == len(parts):
+            # The immutable fragment and its acquisition journal share a database.
+            # Their authority is the selected pricing group, never the filename.
+            dated_members = tuple(dated_members)
+            for scope in scopes:
+                if scope.store != store or not dated_members:
+                    scope.stop(owner, symbol)
+                for member in dated_members:
+                    if member not in scope.symbols:
+                        scope.stop(owner, member)
+            continue
         for scope in scopes:
             if scope.store != store or symbol not in scope.symbols:
                 scope.stop(owner, symbol)

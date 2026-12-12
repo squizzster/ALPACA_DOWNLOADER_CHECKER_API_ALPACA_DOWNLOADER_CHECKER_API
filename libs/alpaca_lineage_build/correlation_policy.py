@@ -523,6 +523,7 @@ def _compile_schema_four(
         (107, 37),
         (108, 37),
         (109, 37),
+        (110, 37),
         (CORRELATION_VERSION, LINEAGE_VERSION),
     }:
         raise CorrelationPolicyError(
@@ -678,6 +679,7 @@ def _compile_schema_four(
                 (107, 37),
                 (108, 37),
                 (109, 37),
+                (110, 37),
                 (CORRELATION_VERSION, LINEAGE_VERSION),
             }
             else "published_reference"
@@ -832,7 +834,11 @@ def _compile_schema_four(
         )
     if correlation_version >= 96:
         semantic["execution"]["established_fixed_point"].update(
-            processing_date_successor_seam="bounded_same_issue_successor_after_literal_predecessor_v1",
+            processing_date_successor_seam=(
+                "bounded_same_issue_successor_after_literal_predecessor_v2"
+                if correlation_version >= 111
+                else "bounded_same_issue_successor_after_literal_predecessor_v1"
+            ),
             terminal_departure="extinct_former_occupant_before_current_tape_v1",
         )
     if correlation_version >= 97:

@@ -300,5 +300,10 @@
     "modifications": [
       "Allow an explicit lineage group selection to retry blocked work using the shared update retry policy."
     ]
+  },
+  {
+    "modifications": [
+      "Let focused lineage updates acknowledge applicable completed dependency selections directly from the published group."
+    ]
   }
 ]

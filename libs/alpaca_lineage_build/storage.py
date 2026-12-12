@@ -77,7 +77,9 @@ def check_store(store: Path) -> None:
     for path in (store, *store.parents):
         if path.is_symlink():
             raise LineageError(f"store cannot traverse a symlink: {path}")
-    if read_document(store / "store.manifest.json") != STORE_DOCUMENT:
+    # This first acceptance also serves pricing. The store manifest itself
+    # has no upstream selector vouching for its path.
+    if read_document(regular_path(store, "store.manifest.json")) != STORE_DOCUMENT:
         raise LineageError("lineage requires a standalone pricing store; no migration is performed")
 
 
@@ -89,10 +91,13 @@ class AcceptedStore:
     root: Path
 
 
-def accept_store(store):
+def accept_store(store, *, pricing=None):
     """Accept immutable store compatibility once for the owning operation."""
     store = Path(store).absolute()
-    check_store(store)
+    if pricing is None:
+        check_store(store)
+    elif pricing.store != store:
+        raise LineageError("pricing acceptance belongs to another store")
     return AcceptedStore(store, regular_path(store, "end_of_day/lineage"))
 
 
@@ -1032,6 +1037,7 @@ def publish(
     completed_overlap=None,
     completed_occupation=None,
     prepared_selection=None,
+    effects=None,
 ) -> None:
     if application_inventory_recovery:
         raise LineageError(
@@ -1039,6 +1045,12 @@ def publish(
         )
     if not receipts:
         raise LineageError("lineage publication requires at least one receipt")
+    # The group engine lends these effects only for the original group,
+    # pricing and lineage generations, evidence and policy.
+    effects = {} if effects is None else effects
+    staged = effects.setdefault("publication", {})
+    if "journal" in staged:
+        return _commit_publication(store, root, index, receipts, sources, notices, checks, effects)
     if application_inventory_recovery:
         if (
             not unchanged_decision
@@ -1187,7 +1199,7 @@ def publish(
         )
     ):
         raise LineageError("source envelope recovery changed accepted lineage inputs")
-    if any(not reusable_decision(receipt) for receipt in receipts.values()):
+    if "policy" not in staged and any(not reusable_decision(receipt) for receipt in receipts.values()):
         raise LineageError("lineage publication requires the authorized current policy")
     if projection_only and (
         not unchanged_decision
@@ -1198,7 +1210,9 @@ def publish(
     ):
         raise LineageError("projection migration requires unchanged selected receipts and no upstream work")
     prepared_policy = None
-    if prepared_selection is not None:
+    if "policy" in staged:
+        frozen_policy, prepared_policy = staged["policy"]
+    elif prepared_selection is not None:
         frozen_policy, prepared_policy = _prepared_policy_scope(
             store, index, receipts, boundaries, previous, prepared_selection
         )
@@ -1210,7 +1224,8 @@ def publish(
             raise LineageError("lineage publication receipts have inconsistent policy provenance")
     from . import occupation_storage
 
-    documents, retire = {}, []
+    staged["policy"] = frozen_policy, prepared_policy
+    documents, retire = staged.setdefault("documents", {}), staged.setdefault("retire", [])
     overlap_marker = {}
     if completed_occupation is not None:
         item, rows = completed_occupation
@@ -1228,11 +1243,15 @@ def publish(
             }
     elif completed_overlap is not None:
         overlap_marker = {"selected_owner_repair": completed_overlap["source_decision"]}
-    export_input_changes = {}
-    updated = {}
+    export_input_changes = staged.setdefault("export_input_changes", {})
+    updated = staged.setdefault("index_updates", {})
+    staged_projections = staged.setdefault("projections", [])
+    listings = staged.setdefault("listings", {})
     from .projection import assignment_handoffs_complete, project_receipt
 
     for symbol, receipt in receipts.items():
+        if symbol in updated:
+            continue
         old = read_receipt(root, symbol, index) if previous is None else previous[symbol]
         if application_inventory_recovery:
             # The inventory-only producer established the sole changed field.
@@ -1267,39 +1286,6 @@ def publish(
                 }
             )
             continue
-        old_paths = {entry["manifest"] for entry in old["boundaries"].values()} if old else set()
-        new_paths = {entry["manifest"] for entry in receipt["boundaries"].values()}
-        old_paths.update(
-            old["boundaries"][kind]["manifest"] + ".projection.json"
-            for kind in (old or {}).get("assignment_handoffs", {})
-        )
-        for kind, value in boundaries[symbol].items():
-            from .assignment_handoff import produce
-
-            generation = receipt["boundaries"][kind]["sha256"]
-            if receipt.get("assignment_handoffs", {}).get(kind, {}).get("generation") != generation:
-                receipt.setdefault("assignment_handoffs", {})[kind] = produce(value, generation)
-            if old is None or old["boundaries"][kind] != receipt["boundaries"][kind]:
-                documents[f"{symbol}/{receipt['boundaries'][kind]['manifest']}"] = value
-        for kind, handoff in receipt.get("assignment_handoffs", {}).items():
-            projection = handoff.pop("_projection", None)
-            if projection is not None:
-                documents[f"{symbol}/{receipt['boundaries'][kind]['manifest']}.projection.json"] = projection
-        new_paths.update(
-            receipt["boundaries"][kind]["manifest"] + ".projection.json"
-            for kind in receipt.get("assignment_handoffs", {})
-        )
-        retire.extend(f"{symbol}/{path}" for path in sorted(old_paths - new_paths))
-        if receipt.get("assignment_handoffs"):
-            from .assignment_handoff import serving_ownership
-
-            same = old and old["boundaries"] == receipt["boundaries"] and old.get("serving_ownership")
-            projection = old["serving_ownership"] if same else serving_ownership(receipt)
-            if projection is not None:
-                receipt["serving_ownership"] = projection
-            else:
-                receipt.pop("serving_ownership", None)
-            receipt["assignment_handoff_kinds"] = sorted(receipt["assignment_handoffs"])
         from . import historical_labels, historical_listing_publication, price_basis_limits
         from .dated_price_publication import FIELD as DATED_PRICES
         from .dated_price_publication import TOKENS as DATED_TOKENS
@@ -1307,16 +1293,48 @@ def publish(
         from .split_timing import replace_rebuilt_timing
 
         source_continued = continued and symbol not in expanded_prefixes
-        if old and old.get(occupation_storage.FIELD):
-            occupation_storage.carry(old, receipt, continued=source_continued)
-        if completed_occupation is not None:
-            receipt[occupation_storage.FIELD] = {
-                **receipt.get(occupation_storage.FIELD, {}),
-                item["public_id"]: item,
-            }
-        price_basis_limits.retain(old, receipt, continued=source_continued)
-        historical_labels.retain(old, receipt, continued=source_continued)
-        listing_fields = historical_listing_publication.retain(old, receipt, index["symbols"].get(symbol))
+        # A split timing retry must not replay assignment production or consume
+        # an already applied occupation transfer a second time.
+        if symbol not in listings:
+            old_paths = {entry["manifest"] for entry in old["boundaries"].values()} if old else set()
+            new_paths = {entry["manifest"] for entry in receipt["boundaries"].values()}
+            old_paths.update(
+                old["boundaries"][kind]["manifest"] + ".projection.json"
+                for kind in (old or {}).get("assignment_handoffs", {})
+            )
+            for kind, value in boundaries[symbol].items():
+                from .assignment_handoff import produce
+
+                generation = receipt["boundaries"][kind]["sha256"]
+                if receipt.get("assignment_handoffs", {}).get(kind, {}).get("generation") != generation:
+                    receipt.setdefault("assignment_handoffs", {})[kind] = produce(value, generation)
+                if old is None or old["boundaries"][kind] != receipt["boundaries"][kind]:
+                    documents[f"{symbol}/{receipt['boundaries'][kind]['manifest']}"] = value
+            new_paths.update(
+                receipt["boundaries"][kind]["manifest"] + ".projection.json"
+                for kind in receipt.get("assignment_handoffs", {})
+            )
+            if receipt.get("assignment_handoffs"):
+                from .assignment_handoff import serving_ownership
+
+                same = old and old["boundaries"] == receipt["boundaries"] and old.get("serving_ownership")
+                projection = old["serving_ownership"] if same else serving_ownership(receipt)
+                if projection is not None:
+                    receipt["serving_ownership"] = projection
+                else:
+                    receipt.pop("serving_ownership", None)
+                receipt["assignment_handoff_kinds"] = sorted(receipt["assignment_handoffs"])
+            if old and old.get(occupation_storage.FIELD):
+                occupation_storage.carry(old, receipt, continued=source_continued)
+            if completed_occupation is not None:
+                receipt[occupation_storage.FIELD] = {
+                    **receipt.get(occupation_storage.FIELD, {}),
+                    item["public_id"]: item,
+                }
+            price_basis_limits.retain(old, receipt, continued=source_continued)
+            historical_labels.retain(old, receipt, continued=source_continued)
+            listings[symbol] = historical_listing_publication.retain(old, receipt, index["symbols"].get(symbol))
+            retire.extend(f"{symbol}/{path}" for path in sorted(old_paths - new_paths))
         retain(
             old,
             receipt,
@@ -1343,9 +1361,20 @@ def publish(
             and (source_continued or old["boundaries"] == receipt["boundaries"])
         ):
             receipt.setdefault("provider_split_relations", old["provider_split_relations"])
+        # Keep each completed projection on the retryable group until the journal
+        # owns it. Only the compact handoff belongs in the published receipt.
+        compact = {}
+        for kind, handoff in receipt.get("assignment_handoffs", {}).items():
+            if "_projection" in handoff:
+                compact[kind] = handoff.copy()
+                path = receipt["boundaries"][kind]["manifest"]
+                documents[f"{symbol}/{path}.projection.json"] = compact[kind].pop("_projection")
+                staged_projections.append(handoff)
+        if compact:
+            receipt = {**receipt, "assignment_handoffs": {**receipt["assignment_handoffs"], **compact}}
         updated[symbol] = {
             **overlap_marker,
-            **listing_fields,
+            **listings[symbol],
             **occupation_storage.index_fields(receipt, index["symbols"].get(symbol)),
             **(
                 {"selected_owner_repair": completed_overlap["source_decision"]}
@@ -1401,7 +1430,6 @@ def publish(
         "unavailable_pricing": sorted(
             {name for receipt in receipts.values() for name in unavailable_pricing(receipt)}
         ),
-        "notices": notices,
         "export_input_changes": export_input_changes,
     }
     if (
@@ -1464,24 +1492,35 @@ def publish(
                 for kind in receipt["boundaries"]
             ):
                 journal["serving_handoff"]["unchanged_metadata_projection_version"] = 3
+    _validate_journal_policy(journal)
+    staged["journal"] = journal
+    _commit_publication(store, root, index, receipts, sources, notices, checks, effects)
+
+
+def _commit_publication(store, root, index, receipts, sources, notices, checks, effects):
+    staged = effects["publication"]
+    journal = staged["journal"]
+    # A retry reacquires the pricing locks. Acknowledge only the currently
+    # selected notices and checks, even when every output generation is held.
+    journal["notices"] = notices
     if checks is not None:
         journal["checks"] = {
             "epoch": checks["epoch"],
             "checks": {symbol: revision for symbol, revision in checks["checks"].items() if symbol in receipts},
         }
-    _validate_journal_policy(journal)
+    else:
+        journal.pop("checks", None)
     # Caller already owns the complete pricing group and the worker-only lock.
     with publication_lock(root, exclusive=True):
         from libs.alpaca_pricing_download.check_summary import invalidate
 
-        if not (
-            projection_only
-            or source_envelope_recovery
-            or membership_transfer_recovery
-            or application_inventory_recovery
-        ):
+        if not journal.get("projection_only"):
             invalidate(store, receipts, owner="lineage")
         atomic_json(path_at(root, ".pending.json"), journal)
+        # From here the durable journal alone owns any interrupted install.
+        del effects["publication"]
+        for handoff in staged["projections"]:
+            handoff.pop("_projection", None)
         state = finish_publication(store, root, journal, receipts=receipts, sources=sources)
-        index["symbols"].update(updated)
+        index["symbols"].update(journal["index_updates"])
         index["projection_state"] = state

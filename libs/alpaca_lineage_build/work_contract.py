@@ -89,6 +89,62 @@ def acquisition_fingerprint(item):
     return item.get("acquisition_evidence_fingerprint", item.get("evidence_fingerprint"))
 
 
+def pending_append(item, symbol, end):
+    """Select a producer-approved advance held back by an unfinished lineage group."""
+    outcome = item.get("outcome") or {}
+    held = outcome.get("completion") or {}
+    if (
+        outcome.get("stage") == "completion"
+        and held.get("approved_history_generation")
+        and held.get("published_source_generation")
+        and held["published_source_generation"] != held["approved_history_generation"]
+        and symbol in held.get("pending_lineage_symbols", ())
+        and item.get("obligation_id")
+        and held.get("obligation_id") == item["obligation_id"]
+        and held.get("required_history_check")
+        and item.get("required_history_check")
+        and held.get("required_end_exclusive") == end == pricing_target(item)
+        and held.get("required_history_start") == item.get("pricing_start")
+        and held.get("required_correction_id") == item.get("correction_id")
+        and not item.get("invalidate_pricing")
+        and held.get("published_through_exclusive")
+        and held["published_through_exclusive"][:10] < end
+    ):
+        return held
+    return None
+
+
+def renewed_append(prior, renewed, symbol, end):
+    """Carry an installed append across metadata-only refinement of its own obligation."""
+    held = pending_append(prior, symbol, end)
+    if (
+        not held
+        or not renewed.get("required_history_check")
+        or renewed.get("invalidate_pricing")
+        or pricing_target(renewed) != end
+        or acquisition_fingerprint(prior) != acquisition_fingerprint(renewed)
+        or any(
+            prior.get(k) != renewed.get(k)
+            for k in (
+                "pricing_start",
+                "correction_id",
+                "pricing_correction",
+                "required_numerical_mapping",
+                "required_pricing_acquisition",
+                "acquire",
+            )
+        )
+    ):
+        return None
+    for label, before in prior.get("required_lookups", {}).items():
+        after = renewed.get("required_lookups", {}).get(label)
+        if not after or any(
+            (before.get("asset") or {}).get(k) != (after.get("asset") or {}).get(k) for k in ("id", "symbol")
+        ):
+            return None
+    return held["approved_history_generation"]
+
+
 def correction_satisfied(item, generation, recorded_id=None):
     if not item.get("correction_id") or recorded_id == item["correction_id"]:
         return True
@@ -194,12 +250,14 @@ def evidence_requirement(item):
     return baseline
 
 
-def conditional_dependency(item):
+def conditional_dependency(item, *, published_correction=None):
     """A lineage retry may need a suffix probe before pricing selects acquisition.
 
     Older rows recorded an attempted delegation as acquire=True even with no
     pricing client. Only recognize that legacy route for lineage-only causes.
-    Independent, unknown and explicitly selected pricing work keep their scope.
+    An inherited correction ID on a dependency does not demand another
+    acquisition once this source records it. An independent correction
+    contract still owns its selected advance.
     """
     reasons = set(item.get("reasons", ()))
     return (
@@ -220,13 +278,14 @@ def conditional_dependency(item):
             "legacy_membership_overlap",
             "unfinished_dependency_suffix_selection",
         }
+        and (not item.get("correction_id") or item["correction_id"] == published_correction)
         and not any(
             item.get(key)
             for key in (
                 "required_pricing_acquisition",
                 "invalidate_pricing",
                 "required_history_check",
-                "correction_id",
+                "pricing_correction",
                 "required_numerical_mapping",
                 "required_numerical_completion",
             )
@@ -291,7 +350,7 @@ def work_graph(entries, work):
     return DependencyGraph(selected)
 
 
-def satisfied(item, entry, pending, *, approved=False):
+def satisfied(item, entry, pending, *, approved=False, empty_through=None):
     # A matching publication stamp is one proof of completion. approved is only
     # supplied by the operation's generation-bound producer handoff below; it
     # must never be inferred from work.status, elapsed time or matching last rows.
@@ -309,8 +368,8 @@ def satisfied(item, entry, pending, *, approved=False):
         and covers_pricing_start(item, projection.get("pricing_request"))
         and (
             projection.get("processed_through", "")[:10] >= pricing_target(item)
-            or stamped
-            and conditional_dependency(item)
+            or (stamped or empty_through is not None and empty_through >= pricing_target(item))
+            and conditional_dependency(item, published_correction=projection.get("history_correction_id"))
         )
         and (approved or stamped)
         and (
@@ -432,7 +491,13 @@ class WorkPolicy:
         if approved is not None and (not saved or saved["publication"]["source_sha256"] != approved):
             return approved == selected_generation
         if saved is None:
-            return False
+            held = pending_append(item, symbol, self.end)
+            return bool(
+                approved is None
+                and held
+                and held["published_source_generation"] == (indexed or {}).get("source_sha256")
+                and held["approved_history_generation"] == selected_generation
+            )
         from .covered_history import applicable
 
         saved = applicable(item, self.store, symbol, self.end, indexed)
@@ -783,7 +848,11 @@ class WorkPolicy:
 
     def _covers_group_input(self, symbol, item, source, generation, group_end):
         covered = source["latest_request"]["end_exclusive"][:10]
-        if group_end is not None and conditional_dependency(item):
+        if group_end is not None and conditional_dependency(
+            item, published_correction=source.get("history_correction_id")
+        ):
+            if item.get("correction_id") and group_end < pricing_target(item):
+                return covered >= pricing_target(item)
             return covered >= group_end or (symbol, generation, group_end) in self.empty_suffixes
         return covered >= pricing_target(item)
 
@@ -804,7 +873,9 @@ class WorkPolicy:
             item = self.work.get(name)
             if item is None:
                 continue
-            if not conditional_dependency(item):
+            if not conditional_dependency(
+                item, published_correction=entry["projection"].get("history_correction_id")
+            ):
                 if not self.satisfying_entry(name, entries, pending):
                     return False
                 continue
@@ -812,7 +883,7 @@ class WorkPolicy:
                 not empty
                 or item.get("refresh_metadata")
                 or not set(item.get("required_group", ())) <= group
-                or not satisfied(item, entry, False, approved=True)
+                or not satisfied(item, entry, False, approved=True, empty_through=end)
             ):
                 return False
             required = item.get("required_lookups", {})
@@ -977,6 +1048,10 @@ class WorkPolicy:
             # ID while preserving this source's accepted pricing lookup. Carry
             # that scope only. A group mapping change invalidates all affected
             # prices, and a new route input cannot inherit a dated comparison.
+            if not mapping and symbol in known_sources and source is not None:
+                generation = renewed_append(prior, updates[symbol], symbol, self.end)
+                if generation and symbol not in self.history_approved:
+                    self.history_approved[symbol] = generation
             if prior.get("covered_history") and symbol in known_sources and not mapping and source is not None:
                 covered_history.carry_renewed(
                     prior,

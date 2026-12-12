@@ -19,7 +19,7 @@ from libs.alpaca_lineage_build.context import OperationContext
 from libs.alpaca_lineage_build.dependency_suffixes import accept_empty_suffixes
 from libs.alpaca_lineage_build.registration import command_policy
 from libs.alpaca_pricing_download import append as pricing_append
-from libs.alpaca_pricing_download import correction, refresh
+from libs.alpaca_pricing_download import correction, handoff, refresh
 from libs.alpaca_pricing_download.acquire import acquire_selected
 from libs.alpaca_pricing_download.contract import VALIDATOR_FILE, timestamp
 from libs.alpaca_pricing_download.download import download_pricing, read_pricing_views
@@ -262,7 +262,7 @@ class CompletedCorrectionReuseTests(unittest.TestCase):
                             patch("libs.alpaca_cli.clients", return_value=(case.pricing, case.identity)),
                             patch("libs.alpaca_cli.DEFAULT_REGISTRY", case.registry),
                             patch.object(
-                                pricing_append,
+                                handoff,
                                 "load_published_boundary",
                                 side_effect=AssertionError("empty same-month append reopened accepted prices"),
                             ),

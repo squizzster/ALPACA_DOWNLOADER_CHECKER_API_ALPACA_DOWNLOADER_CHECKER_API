@@ -15,6 +15,7 @@ from libs.alpaca_lineage_build.split_timing import replace_rebuilt_timing
 from libs.alpaca_pricing_download import dated_publication as pricing
 from libs.alpaca_pricing_download.contract import ADJUSTMENTS
 from libs.alpaca_pricing_download.dated_rename import UnsupportedInterval
+from libs.common.work_scope import UnexpectedStoreWork, selected_work
 
 
 class TimingHandoffTests(TestCase):
@@ -208,16 +209,35 @@ class RebuiltSplitTimingTests(TestCase):
             def recover(pid, interval):
                 return replace_rebuilt_timing(store, self.old, self.new, self.source, priced, pid, interval)
 
-            lineage.retain(
-                self.old, self.new, full_materialization=True, source=self.source, rebuild_timing=recover
-            )
+            with (
+                patch.object(pricing, "connect_sqlite", side_effect=AssertionError("unselected database")),
+                self.assertRaises(UnexpectedStoreWork),
+                selected_work(store, {"OTHER"}),
+            ):
+                recover(self.pid, self.item)
+            with (
+                selected_work(store, {"NEWSEC"}),
+                patch("libs.alpaca_pricing_download.shifted_split.assess", side_effect=OSError("interrupted")),
+                self.assertRaisesRegex(OSError, "interrupted"),
+            ):
+                recover(self.pid, self.item)
+            with (
+                selected_work(store, {"NEWSEC"}),
+                patch.object(priced, "views", None),  # Restart must use the staged witness.
+            ):
+                lineage.retain(
+                    self.old, self.new, full_materialization=True, source=self.source, rebuild_timing=recover
+                )
             replacement = self.new[lineage.FIELD].pop(successor)
             self.assertEqual(replacement["public_id"], successor)
             self.assertNotEqual(replacement["token"], self.item["token"])
             self.assertEqual(replacement["members"], self.item["members"])
-            with patch(
-                "libs.alpaca_pricing_download.shifted_split.assess",
-                side_effect=AssertionError("completed replacement recalculated"),
+            with (
+                selected_work(store, {"NEWSEC"}),
+                patch(
+                    "libs.alpaca_pricing_download.shifted_split.assess",
+                    side_effect=AssertionError("completed replacement recalculated"),
+                ),
             ):
                 self.assertEqual(recover(self.pid, self.item), replacement)
             self.new["identity_memberships"][0]["member_alpaca_asset_ids"] = ["additional"]
@@ -324,6 +344,87 @@ class NativeTimingRebuildTests(TestCase):
                 return clients[adjustment].fetch(symbol, adjustment, start, end, asof=asof)
 
         return Bars(), clients, identity
+
+    def test_daily_replacement_publishes_changed_split_window_through_serving(self):
+        self.daily_replacement(interrupt=False)
+
+    def test_restart_after_pricing_replacement_recovers_split_window_without_download(self):
+        self.daily_replacement(interrupt=True)
+
+    def daily_replacement(self, *, interrupt):
+        from decimal import Decimal
+
+        from test_alpaca_durable_maintenance import ActionCatalogueClient
+        from test_alpaca_pricing_download import direct_adjustment_observations
+
+        from alpaca_end_of_day import DataLibrary
+        from libs.alpaca_lineage_build.check_summary import rebuild
+        from libs.alpaca_lineage_build.dated_price_repair import repair_many
+        from libs.alpaca_lineage_build.pipeline import run_lineage
+        from libs.alpaca_lineage_build.universe_update import rebuild_universe, run_update
+        from libs.alpaca_pricing_download import shifted_split
+        from libs.alpaca_pricing_download.contract import timestamp
+        from libs.alpaca_pricing_download.download import download_pricing
+        from libs.alpaca_pricing_download.http import BarsClient
+        from libs.alpaca_serving_catalogue.producer import maintain
+        from libs.common.store_lock import operation_lock
+
+        name = "FUTURE"
+        bars, clients, identity = self.timing_prices(name)
+        with TemporaryDirectory() as folder, direct_adjustment_observations():
+            store = Path(folder) / "store"
+            registry = Path(folder) / "ticker.csv"
+            registry.write_text(name + "\n")
+            download_pricing(store, name, "2026-03-20", client=bars)
+            self.assertFalse(run_lineage(store, identity_client=identity)["failed"])
+            rebuild(store)
+            rebuild_universe(store)
+            self.assertTrue(maintain(store, bootstrap=True)["complete"])
+            (security,) = DataLibrary(store=store).list_securities()
+            pid = security.public_id
+            with operation_lock(store, exclusive=True):
+                first = repair_many(store, [pid], [DAYS[1]], None, repair_kind="split_timing")
+            self.assertEqual(first["outcomes"][0]["status"], "published")
+            for client in clients.values():
+                client.bars[1]["c"] = Decimal("9.10")
+
+            def page(params):
+                self.assertEqual(params["symbols"], name)
+                start, end = timestamp(params["start"]), timestamp(params["end"])
+                rows = clients[params["adjustment"]].bars
+                return {"bars": {name: [row for row in rows if start <= timestamp(row["t"]) <= end]}}
+
+            client = BarsClient("fake", "fake")
+
+            def update():
+                return run_update(
+                    store,
+                    "2026-03-20",
+                    registry=registry,
+                    pricing_client=client,
+                    identity_client=ActionCatalogueClient(list(identity.assets.values()), identity.actions),
+                )
+
+            with (
+                patch.object(client, "_get", side_effect=page) as requests,
+                patch.object(shifted_split, "assess", wraps=shifted_split.assess) as assess,
+                patch.object(pricing, "provider_rows", side_effect=AssertionError("split data downloaded")),
+                patch.object(pricing, "assemble", side_effect=AssertionError("previous interval reopened")),
+            ):
+                if interrupt:
+                    with (
+                        patch.object(pricing, "acquire_selected", side_effect=UnexpectedStoreWork("stopped")),
+                        self.assertRaisesRegex(UnexpectedStoreWork, "stopped"),
+                    ):
+                        update()
+                    requests.side_effect = AssertionError("accepted prices requested again on restart")
+                result = update()
+            self.assertTrue(result["complete"], result)
+            assess.assert_called_once()
+            with selected_work(store, {name}):
+                current = DataLibrary(store=store).get_histories(pid, ("raw", "all"), start=DAYS[1], end=DAYS[1])
+            self.assertEqual(current["raw"].bars[0].close, Decimal("9.10"))
+            self.assertEqual(current["all"].bars[0].close, Decimal("27.30"))
 
     def test_later_append_and_full_refresh_preserve_corrected_public_price(self):
         from datetime import date

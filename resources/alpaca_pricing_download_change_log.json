@@ -408,5 +408,21 @@
       "Split sparse retained comparison tails at unselected exchange sessions and preserve exact New York session and coverage bounds.",
       "Extend an approved full mapping replacement using its selected suffix, preserving its generation and observations across the pricing handoff."
     ]
+  },
+  {
+    "modifications": [
+      "Bind access to the dated interval database and its SQLite sidecars to the selected store and pricing group.",
+      "Consume accepted store compatibility, applicable daily history decisions and decoded partitions when advancing a retained dependency."
+    ]
+  },
+  {
+    "modifications": [
+      "Carry successful same-label historical comparison dates across retained advances, using fresh provider data and requiring the same session, owner and asset before a missing observation can use the retained mapping."
+    ]
+  },
+  {
+    "modifications": [
+      "Lend the locked suffix selection and its source generation to an interrupted group consumer."
+    ]
   }
 ]

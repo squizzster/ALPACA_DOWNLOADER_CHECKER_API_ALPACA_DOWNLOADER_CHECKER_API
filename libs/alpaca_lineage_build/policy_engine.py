@@ -33,6 +33,7 @@ from libs.alpaca_end_of_day_security_correlation.name_change import (
     EARLY_SUCCESSOR_SOURCE_BRIDGE_CORRELATION_VERSION,
     EXACT_SAME_SYMBOL_HANDOFF_CORRELATION_VERSION,
     EXTENDED_COMPONENT_HANDOFF_CORRELATION_VERSION,
+    HISTORICAL_SUCCESSOR_SEAM_VERSION,
     INTERNAL_COMPONENT_HANDOFF_CORRELATION_VERSION,
     MAIN_COMPONENT_ARRIVAL_CORRELATION_VERSION,
     PARTIAL_SHARED_UUID_SUFFIX_CORRELATION_VERSION,
@@ -279,6 +280,8 @@ def _correlation_cache(policy, *, retained_symbol_observations=None) -> Correlat
         processing_date_successor_seams=(
             policy.implementation_correlation_version >= PROCESSING_DATE_SUCCESSOR_SEAM_CORRELATION_VERSION
         ),
+        historical_successor_seams=policy.implementation_correlation_version
+        >= HISTORICAL_SUCCESSOR_SEAM_VERSION,
         closed_successor_processing_date_bridges=(
             policy.implementation_correlation_version >= CLOSED_SUCCESSOR_PROCESSING_DATE_VERSION
         ),

@@ -46,6 +46,7 @@ from .identity_partition import OneSessionDistinctUuidTransition
 from .mapped_rename_chain import SPLIT_ADJUSTED_RENAME_TAPE
 from .name_change import (
     CLOSED_SUCCESSOR_RENAME_METHOD,
+    HISTORICAL_SUCCESSOR_METHOD,
     PRE_ENTRY_CARRY_FORWARD_REASON,
     NameChangeAssessment,
     NameChangeHistory,
@@ -321,6 +322,7 @@ class CorrelationCache:
         retired_label_observations=True,
         same_ticker_distributions=True,
         processing_date_successor_seams=False,
+        historical_successor_seams=False,
         closed_terminal_departures=False,
         prior_claim_current_sources=False,
         split_suffix_current_sources=False,
@@ -358,6 +360,7 @@ class CorrelationCache:
         self.retired_label_observations = retired_label_observations
         self.same_ticker_distributions = same_ticker_distributions
         self.processing_date_successor_seams = processing_date_successor_seams
+        self.historical_successor_seams = historical_successor_seams
         self.closed_terminal_departures = closed_terminal_departures
         self.prior_claim_current_sources = prior_claim_current_sources
         self.split_suffix_current_sources = split_suffix_current_sources
@@ -934,6 +937,7 @@ class CorrelationCache:
                     extended_component_handoffs=self.extended_component_handoffs,
                     internal_component_handoffs=self.internal_component_handoffs,
                     processing_date_successor_seams=self.processing_date_successor_seams,
+                    historical_successor_seams=self.historical_successor_seams,
                     main_component_arrivals=self.main_component_arrivals,
                     grid_for=self._name_change_grid if self.rename_trading_episodes else None,
                     closed_successor_evidence=(
@@ -1113,8 +1117,14 @@ def _apply_predecessor_prefix_rule(context: _RowRuleContext) -> _RowDecision | N
         return None
     interval = next(iter(matches))
     mapped_match = bool(mapped)
-    processing_seam = any(item.method == CLOSED_SUCCESSOR_RENAME_METHOD for item in independent)
-    method = CLOSED_SUCCESSOR_RENAME_METHOD if processing_seam else None
+    method = next(
+        (
+            item.method
+            for item in independent
+            if item.method in (CLOSED_SUCCESSOR_RENAME_METHOD, HISTORICAL_SUCCESSOR_METHOD)
+        ),
+        None,
+    )
     return _RowDecision(
         branch=CORRELATED_BRANCH,
         asset_id=interval.asset_id,
@@ -1127,7 +1137,7 @@ def _apply_predecessor_prefix_rule(context: _RowRuleContext) -> _RowDecision | N
         warning_codes=(
             *(("inferred_lower_ownership_boundary",) if interval.start_date_inclusive is None else ()),
             *((INDEPENDENT_HISTORY_WARNING,) if independent else ()),
-            *(("observed_trading_dates_only", "effective_rename_date_unknown") if processing_seam else ()),
+            *(("observed_trading_dates_only", "effective_rename_date_unknown") if method else ()),
             *((MAPPED_CONTINUATION_WARNING,) if mapped_match else ()),
             *((SPLIT_ADJUSTED_RENAME_TAPE,) if any(item.split_adjusted_rename for item in mapped) else ()),
             *dict.fromkeys(item.scope_reason for item in mapped if item.scope_reason),

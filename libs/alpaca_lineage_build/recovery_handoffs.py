@@ -115,7 +115,7 @@ def remember_partition(store, source, kind, generation, views, *, document=None)
     return selected[1][key]
 
 
-def append_partitions(store, symbols):
+def append_partitions(store, symbols=(), *, source=None):
     """Lend already-materialized partitions and their publication documents.
 
     The append owner selects its current source under its lock and uses only an
@@ -126,11 +126,19 @@ def append_partitions(store, symbols):
     store = Path(store).absolute()
     if selected is None or selected[0] != store:
         return {}
-    symbols, result = set(symbols), {}
-    if not symbols:
-        return result
-    for (record_kind, key), views in selected[1].items():
-        if record_kind != "pricing_partition" or key[0] not in symbols:
+    if source is not None:
+        # A dependency acquisition has already selected its exact generations.
+        # Avoid scanning all other operation handoffs on every group expansion.
+        keys = ((source["symbol"], kind, boundary["sha256"]) for kind, boundary in source["boundaries"].items())
+    else:
+        symbols = set(symbols)
+        if not symbols:
+            return {}
+        keys = (key for kind, key in selected[1] if kind == "pricing_partition" and key[0] in symbols)
+    result = {}
+    for key in keys:
+        views = selected[1].get(("pricing_partition", key))
+        if views is None:
             continue
         symbol, kind, generation = key
         document = selected[1].get(("pricing_partition_document", key))

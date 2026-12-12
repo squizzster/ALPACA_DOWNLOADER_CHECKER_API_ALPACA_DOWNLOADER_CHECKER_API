@@ -46,6 +46,7 @@ from .endpoints import (
     merge_ranges,
     same_row,
     session_extent,
+    validate_comparison_mappings,
     validator_document,
 )
 from .history_tail import publish_legacy_tail
@@ -319,6 +320,23 @@ def _incremental_endpoints(endpoints: dict, views: dict, start: datetime) -> dic
     )
 
 
+def append_reader(documents, retained_partitions):
+    """Lend the exact selected partition and its publication document under the current lock."""
+
+    def read(root, source, kind):
+        boundary = source["boundaries"][kind]
+        key = str(root), kind, boundary["sha256"]
+        held = retained_partitions.get(key)
+        if held is None:
+            return read_boundary(root, source, kind, documents=documents)
+        views, document = held
+        documents[boundary["manifest"]] = document
+        event("append_partition_reuse", symbol=source["symbol"], boundary=kind, boundary_sha256=key[-1])
+        return dict(views)
+
+    return read if retained_partitions else partial(read_boundary, documents=documents)
+
+
 def updated_boundaries(root, previous, anchor, views, *, full_history=False, read=None):
     """Consolidate acquired month coverage; only rollover reads older boundaries."""
     read = read_boundary if read is None else read
@@ -428,6 +446,7 @@ def publish_acquired(
     activity_views=None,
     full_activity=False,
     replacement=True,
+    comparison_mappings=None,
 ):
     """Publish through the original recovery, notice and summary transaction."""
     from .activity import validate_activity
@@ -504,6 +523,13 @@ def publish_acquired(
         # new history can establish it for otherwise unvalidated retained data.
         "activity_consistent": bool((previous or {}).get("activity_consistent")) or full_activity,
     }
+    if not replacement:
+        if comparison_mappings is None:
+            comparison_mappings = (previous or {}).get("comparison_mappings")
+        elif comparison_mappings:
+            validate_comparison_mappings(comparison_mappings, request["asof"])
+        if comparison_mappings:
+            source["comparison_mappings"] = [list(row) for row in comparison_mappings]
     insertion_history = insertions.publication(
         previous,
         previous_source_sha256,
@@ -815,6 +841,7 @@ def download_pricing(
     expected_source_sha256: str | None = None,
     selected_source_sha256=_SOURCE_NOT_SELECTED,
     endpoint_selection=None,
+    retained_partitions=None,
     lineage_generation: str | None = None,
     acquisition_evidence_sha256: str | None = None,
     history_correction_id: str | None = None,
@@ -1098,21 +1125,23 @@ def download_pricing(
                         asof,
                         cutoff=end,
                     )
-                selected_check = endpoint_selection or EndpointSelection(
-                    str(store),
-                    symbol,
-                    current_sha256,
-                    end_text,
-                    asof,
-                    tuple((name, tuple(rows)) for name, rows in endpoints.items()),
-                    tail_all=endpoints.tail_all,
-                )
-                context.endpoint_selections[symbol] = replace(
-                    selected_check,
-                    matched=comparison.matched,
-                    comparison=comparison,
-                    tail_all=endpoints.tail_all,
-                )
+                    # Cache only comparisons made here. A supplied approval is
+                    # already held with its producer's request and workflow scope.
+                    selected_check = endpoint_selection or EndpointSelection(
+                        str(store),
+                        symbol,
+                        current_sha256,
+                        end_text,
+                        asof,
+                        tuple((name, tuple(rows)) for name, rows in endpoints.items()),
+                        tail_all=endpoints.tail_all,
+                    )
+                    context.endpoint_selections[symbol] = replace(
+                        selected_check,
+                        matched=comparison.matched,
+                        comparison=comparison,
+                        tail_all=endpoints.tail_all,
+                    )
                 check = (
                     "matched"
                     if comparison.matched
@@ -1307,7 +1336,7 @@ def download_pricing(
             if attempt:
                 raise DownloadError("provider pricing changed during acquisition twice; publication unchanged")
             full_history, restarted, check = True, True, "changed_during_acquisition"
-        read_selected = partial(read_boundary, documents=old_documents)
+        read_selected = append_reader(old_documents, retained_partitions)
         acquired_extent = acquired.extent if any(views.values()) else None
         if mapping_acquisition is not None and mapping_acquisition.publication_assembly is not None:
             assembled = mapping_acquisition.publication_assembly
@@ -1391,6 +1420,7 @@ def download_pricing(
             activity_views=(views,) if correction is None else (views, correction.views),
             full_activity=full_history,
             replacement=full_history,
+            comparison_mappings=endpoint_selection.comparison_mappings if endpoint_selection else None,
         )
         if full_history:
             from .full_publication import accept_full_publication

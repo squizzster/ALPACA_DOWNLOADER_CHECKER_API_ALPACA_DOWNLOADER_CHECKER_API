@@ -41,6 +41,7 @@ from .metadata import (
 from .migration import can_promote_observation_decision
 from .observations import select_observations
 from .pricing import load_pricing
+from .recovery_handoffs import append_partitions
 from .selection import DependencyGraph, incomplete_history_group, published_group
 from .source_work import prepare_group_evidence_and_source_work
 from .transform import correlate
@@ -80,17 +81,28 @@ def closure(index, seeds, asset_ids=(), *, graph=None):
 
 
 @traced("pricing_selectors")
-def _current_sources(store, locked, *, known=()):
+def _current_sources(store, locked, *, known=(), resume_generations=None):
+    from .recovery_handoffs import remember_source, selected_source
+
     result = {}
     for symbol in sorted(locked):
         root = regular_path(store, f"end_of_day/pricing/{symbol}", published=True)
         if regular_path(root, ".pending.json").exists():
             raise LineageError(f"{symbol}: pricing publication incomplete; resume downloader first")
+        if resume_generations is not None:
+            held = selected_source(store, symbol)
+            if held is not None:
+                result[symbol], resume_generations[symbol] = held
+                continue
         source = load_source(root, symbol)
         if source is None and symbol in known:
             raise LineageError(f"{symbol}: published pricing receipt is missing")
         if source is not None:
             result[symbol] = source
+            if resume_generations is not None:
+                generation = storage.document_digest(source)
+                resume_generations[symbol] = generation
+                remember_source(store, symbol, source, generation)
     return result
 
 
@@ -307,6 +319,22 @@ def _select_dependency_suffixes(
             for symbol in sorted(selected_work):
                 work_policy.require_dependencies(groups[symbol], end, {symbol})
 
+    def retain_resumed_source(symbol, source, generation):
+        from .recovery_handoffs import remember_source
+
+        if any(work_policy.work.get(peer, {}).get("covered_history") for peer in groups[symbol]):
+            remember_source(store, symbol, source, generation)
+
+    def approved_history(symbol, source, generation):
+        return context.dependency_comparison(
+            symbol,
+            source,
+            generation,
+            end,
+            work_policy.work.get(symbol, {}) if work_policy else {},
+            index["symbols"].get(symbol, {}).get("sha256"),
+        )
+
     value = acquire_selected(
         store,
         list(groups),
@@ -315,6 +343,9 @@ def _select_dependency_suffixes(
         progress=progress,
         context=context.pricing() if context is not None else None,
         select_append_work=True,
+        on_suffix_source=retain_resumed_source if work_policy is not None else None,
+        approved_history=approved_history if context is not None else None,
+        select_partitions=append_partitions,
         group_keys={symbol: min(members) for symbol, members in groups.items() if len(members) > 1},
         on_append_work_selected=persist_selected,
         on_empty_suffixes=(

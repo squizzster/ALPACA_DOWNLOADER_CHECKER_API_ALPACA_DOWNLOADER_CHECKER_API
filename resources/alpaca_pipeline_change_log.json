@@ -89,5 +89,10 @@
     "modifications": [
       "Carry the selected pricing and lineage generations for completed off-summary checks that use a successor ticker, preserving their scope across standalone stages."
     ]
+  },
+  {
+    "modifications": [
+      "Transport successful per-session comparison mappings with their bound endpoint selection across stage interruptions."
+    ]
   }
 ]

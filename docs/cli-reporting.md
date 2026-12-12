@@ -95,6 +95,7 @@ registry commit/push.
 | `pricing_source_selected` | Links the computed generation to validator and boundary digests. |
 | `endpoint_selection_binding`, `pricing_generation_check`, `append_approval_binding` | Held selected/current generations and applicable request scope, including rejected stale bindings. |
 | `history_comparison`, `history_endpoint_difference` | Each completed symbol's match/difference, source generation, summary token, endpoint sessions and mapping. Differences identify endpoint and changed fields. |
+| `dependency_history_reused`, `append_partition_reuse` | A dependency inherits its daily comparison for the selected pricing generation, or append consumes a held partition identified by symbol, boundary and digest. |
 | `metadata_exact_lookup` | Actual uncached lookup attempt, kind and selection reason. Cache hits emit none. |
 
 These owner observations neither enforce a filesystem sandbox nor prove every operation necessary. Normal

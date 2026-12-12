@@ -38,7 +38,9 @@ COMPLETED_EVENT_SCOPE_CORRELATION_VERSION = 78
 PROCESSING_DATE_SUCCESSOR_SEAM_CORRELATION_VERSION = 96
 MAIN_COMPONENT_ARRIVAL_CORRELATION_VERSION = 97
 CLOSED_SUCCESSOR_PROCESSING_DATE_VERSION = 105
+HISTORICAL_SUCCESSOR_SEAM_VERSION = 111
 CLOSED_SUCCESSOR_RENAME_METHOD = "observed_closed_successor_before_rename_processing"
+HISTORICAL_SUCCESSOR_METHOD = "observed_successor_after_matching_predecessor_before_processing"
 
 PRE_ENTRY_CARRY_FORWARD_REASON = "certified_pre_entry_carry_forward_non_observation"
 
@@ -1615,7 +1617,58 @@ def _early_successor_source_bridge_history(
     )
 
 
-def _processing_date_successor_seam(lineage, intervals, candidates, edge, old, new, last, missing_sessions):
+def _earlier_retired_dividends(lineage, symbol, rival, last):
+    """Allow an undated lookup or only positive distributions confined to earlier dates."""
+    records = {}
+    for field in ("symbol_occupancy_evidence", "input_symbol_occupants"):
+        for owner in lineage.get(field, ()):
+            if owner.get("symbol") != symbol or owner.get("asset_id") != rival:
+                continue
+            if not owner.get("cusip") or not owner.get("evidence"):
+                return False
+            for fact in owner["evidence"]:
+                key = fact.get("action_id")
+                if (
+                    not key
+                    or fact.get("action_type") != "cash_dividend"
+                    or fact.get("role") != "symbol"
+                    or (fact.get("symbol"), fact.get("cusip")) != (symbol, owner["cusip"])
+                    or (key in records and records[key] != fact)
+                ):
+                    return False
+                records[key] = fact
+    if not records:
+        return True
+    seen = set()
+    for action in lineage.get("corporate_actions", ()):
+        key = action.get("id")
+        if key not in records:
+            continue
+        fact = records[key]
+        if key in seen or action.get("action_type") != "cash_dividend":
+            return False
+        seen.add(key)
+        try:
+            ex = positive_occupancy_action_date(action, symbol, fact["cusip"])
+            if ex is None or ex >= last:
+                return False
+            dates = {
+                value
+                for item in (action, fact)
+                for name in ("process_date", "record_date", "payable_date", "effective_date", "ex_date")
+                if (value := item.get(name)) is not None
+            }
+            dates.discard(action["ex_date"])
+            if any(date.fromisoformat(value) >= last for value in dates):
+                return False
+        except (KeyError, TypeError, ValueError, InvalidOperation):
+            return False
+    return seen == records.keys()
+
+
+def _processing_date_successor_seam(
+    lineage, intervals, candidates, edge, old, new, last, missing_sessions, *, historical=False
+):
     """Bound the sole continuing label's observed trades ahead of a processing date."""
     _, old_source, old_sessions = old
     new_rows, _, new_sessions = new
@@ -1651,25 +1704,30 @@ def _processing_date_successor_seam(lineage, intervals, candidates, edge, old, n
     if (
         current is None
         or cusip_asset is None
-        or current.get("exchange") in (None, "", "OTC")
         or any(
-            (
-                asset.get("id"),
-                asset.get("symbol"),
-                asset.get("exchange"),
-                asset.get("status"),
-                asset.get("tradable"),
-            )
-            != (edge.successor_asset_id, edge.successor_symbol, current["exchange"], "active", True)
+            (asset.get("id"), asset.get("symbol")) != (edge.successor_asset_id, edge.successor_symbol)
             for asset in (current, cusip_asset)
         )
         or _known_owners(lineage, edge.successor_symbol) != {edge.successor_asset_id}
-        or _dated_owners(lineage, edge.predecessor_symbol) - {edge.predecessor_asset_id}
     ):
         return None
 
-    # An undated inactive lookup of the retired spelling does not date a rival
-    # security to this tape. Any positively dated rival needs its own allocation.
+    # The caller already established an informative matching predecessor
+    # suffix on the successor tape. Today's exchange and trading permissions
+    # cannot date an owner change on those historical sessions. Keep the
+    # old listing predicate only for exact replay of earlier policies.
+    if not historical and (
+        current.get("exchange") in (None, "", "OTC")
+        or any(
+            (asset.get("exchange"), asset.get("status"), asset.get("tradable"))
+            != (current["exchange"], "active", True)
+            for asset in (current, cusip_asset)
+        )
+    ):
+        return None
+
+    # An old-label dividend confined to earlier trading does not place that
+    # inactive asset on the successor tape. No earlier rows are reassigned.
     old_rivals = _known_owners(lineage, edge.predecessor_symbol) - {edge.predecessor_asset_id}
     if old_rivals:
         old = exact_symbol_lookup_asset(lineage, edge.predecessor_symbol)
@@ -1678,8 +1736,13 @@ def _processing_date_successor_seam(lineage, intervals, candidates, edge, old, n
             or old_rivals != {old["id"]}
             or old.get("status") != "inactive"
             or old.get("tradable") is not False
-            or old.get("exchange") != current["exchange"]
+            or (not historical and old.get("exchange") != current["exchange"])
         ):
+            return None
+        if historical:
+            if not _earlier_retired_dividends(lineage, edge.predecessor_symbol, old["id"], last):
+                return None
+        elif old["id"] in _dated_owners(lineage, edge.predecessor_symbol):
             return None
 
     successors = [item for item in intervals if item.historical_symbol == edge.successor_symbol]
@@ -1707,7 +1770,14 @@ def _processing_date_successor_seam(lineage, intervals, candidates, edge, old, n
     # Bound this certificate to the observed rows. The earlier label and the
     # nominal successor interval retain their existing decisions.
     observed = replace(successor, start_date_inclusive=seam[0], end_date_exclusive=edge.effective_date)
-    return NameChangeHistory(edge.successor_symbol, seam[0], seam[-1], observed, edge.action_id)
+    return NameChangeHistory(
+        edge.successor_symbol,
+        seam[0],
+        seam[-1],
+        observed,
+        edge.action_id,
+        HISTORICAL_SUCCESSOR_METHOD if historical else None,
+    )
 
 
 def _main_component_arrival_actions(lineage):
@@ -2235,6 +2305,7 @@ def assess_name_change_history(
     complete_certificate_conflicts=True,
     completed_event_scope=True,
     processing_date_successor_seams=False,
+    historical_successor_seams=False,
     main_component_arrivals=False,
     closed_successor_evidence=None,
     grid_for=None,
@@ -2529,7 +2600,15 @@ def assess_name_change_history(
             spans = [(compared[0][0], compared[-1][0])]
             if processing_date_successor_seams:
                 seam = _processing_date_successor_seam(
-                    lineage, intervals, candidates, edge, old, new, last, tail.session_dates[1:]
+                    lineage,
+                    intervals,
+                    candidates,
+                    edge,
+                    old,
+                    new,
+                    last,
+                    tail.session_dates[1:],
+                    historical=historical_successor_seams,
                 )
                 if seam is not None:
                     histories.append(seam)

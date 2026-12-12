@@ -95,7 +95,9 @@ def _select(store, public_id, cut, client, data, *, repair_kind=None, carry_wind
                 ranges = inputs_header(snapshot, pid, ranges)
         return {"views": views, "ranges": ranges}
 
-    interval = acquire_selected(store, binding, inputs, client, completed_only=bool(pending))
+    interval = acquire_selected(
+        store, binding, inputs, client, completed_only=bool(pending), members=refs["pricing"]
+    )
     if interval is None:
         raise RecoveryRequired("changed lineage requires owning maintenance before dated price acquisition")
     publish(store, group, interval, previous=previous or None, pending_lineage=pending)

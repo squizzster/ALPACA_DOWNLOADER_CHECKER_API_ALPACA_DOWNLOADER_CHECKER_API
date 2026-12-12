@@ -87,6 +87,9 @@ def acquire_selected(
     from_dates=None,
     context=None,
     select_append_work=False,
+    on_suffix_source=None,
+    approved_history=None,
+    select_partitions=None,
     on_append_work_selected=None,
     on_empty_suffixes=None,
     missing_route=None,
@@ -113,6 +116,7 @@ def acquire_selected(
     needs, selected_generations, results, retained, empty = [], {}, [], {}, []
     append_sources = {}
     endpoint_selections = {}
+    retained_partitions = {}
     corrected_appends, observed_empty = {}, set()
     mapping_appends = set()
 
@@ -157,6 +161,8 @@ def acquire_selected(
         # Validator acceptance survives later provider failures, including
         # empty baselines. This does not claim an unfinished comparison.
         context.endpoint_selections[symbol] = endpoint_selections[symbol]
+        if source is not None and select_partitions is not None:
+            retained_partitions.update(select_partitions(store, source=source))
         return source, endpoints
 
     def retain_append_source(symbol, source, endpoints):
@@ -260,6 +266,8 @@ def acquire_selected(
                 # The suffix producer selects whether retained history is needed.
                 # Keep validators closed until it returns nonempty or fails.
                 append_sources[symbol] = source
+                if on_suffix_source is not None:
+                    on_suffix_source(symbol, source, selected_generations[symbol])
                 continue
             generation = selected_generations[symbol]
             source, endpoints = select_endpoints(root, symbol, source)
@@ -439,6 +447,21 @@ def acquire_selected(
                     )
                     continue
                 source, endpoints = select_endpoints(root, symbol, source)
+                # The suffix may belong to a daily member whose peer needed
+                # correction. Its advance already has a first/tail decision.
+                # Keep that decision in its owning scope on interrupted retry.
+                if approved_history is not None and endpoint_selections[symbol].comparison is None:
+                    approved = approved_history(symbol, source, selected_generations[symbol])
+                    if approved is not None:
+                        decision, route = approved
+                        endpoint_selections[symbol] = replace(
+                            endpoint_selections[symbol],
+                            matched=decision.matched,
+                            comparison=decision,
+                            comparison_asof=source["latest_request"]["asof"],
+                            lineage_generation=route,
+                        )
+                        event("dependency_history_reused", symbol=symbol, source_generation=generation)
             retain_append_source(symbol, source, endpoints)
     if progress:
         progress(
@@ -533,6 +556,7 @@ def acquire_selected(
             endpoint_selections=endpoint_selections,
             context=context,
             acquired=acquired,
+            retained_partitions=retained_partitions,
             group_keys=group_keys,
         )
         for item in extended["results"]:
@@ -553,12 +577,15 @@ def acquire_selected(
         buffered = {symbol: value for symbol, value in selected.items() if value[1] is not None}
         completed = set()
 
-        def checked(symbol, comparison, lineage_generation):
+        def checked(symbol, comparison, lineage_generation, comparison_mappings):
+            if endpoint_selections[symbol].comparison is comparison:
+                return
             endpoint_selections[symbol] = replace(
                 endpoint_selections[symbol],
                 matched=comparison.matched,
                 comparison=comparison,
                 lineage_generation=lineage_generation,
+                comparison_mappings=comparison_mappings,
             )
             context.endpoint_selections[symbol] = endpoint_selections[symbol]
             event(
@@ -621,6 +648,7 @@ def acquire_selected(
                             endpoint_selection=endpoint_selections[symbol],
                             lineage_generation=lineage_generations.get(symbol),
                             context=context,
+                            retained_partitions=retained_partitions,
                         )
                         results.append({**value, "status": "published"})
                     except (RuntimeError, OSError, ValueError) as error:

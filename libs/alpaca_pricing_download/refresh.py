@@ -81,6 +81,8 @@ def _recover_missing_comparison(
     missing_route,
     metrics,
     planned=(),
+    prior_mappings=(),
+    mapped_sessions=None,
 ):
     """Compare the held rows and only the absent singleton sessions supplied by an accepted route."""
     observed = {timestamp(row[0]).astimezone(NEW_YORK).date() for row in live}
@@ -103,6 +105,16 @@ def _recover_missing_comparison(
             raise DownloadError(f"{symbol}: no accepted historical route for missing comparison session {day}")
         if not lineage_generation or route.get("lineage_generation") != lineage_generation:
             raise DownloadError("mapped endpoint routes changed lineage generation")
+        if route["symbol"] == symbol and mapped_sessions is not None:
+            # Always try the current provider mapping first. On omission only,
+            # reuse the last successful mapping of this exact owner and date.
+            # Coverage may have advanced past the date that actually worked.
+            owner, asset = route["owner"], route["asset_id"]
+            for session, mapping, prior_owner, prior_asset in prior_mappings:
+                if (session, prior_owner, prior_asset) == (day.isoformat(), owner, asset):
+                    route = {**route, "asof": mapping}
+                    break
+            mapped_sessions.append((day.isoformat(), route["asof"], owner, asset))
         start, stop = _endpoint_window(stored, route["asof"], cutoff=cutoff)
         metrics["mapped_endpoint_probes"] = metrics.get("mapped_endpoint_probes", 0) + 1
         rows = fetch_rows(client, route["symbol"], "all", start, stop, asof=route["asof"])
@@ -1160,18 +1172,22 @@ def acquire_retained(
             continue
         routed_decisions[symbol] = decision
         routed_generations[symbol] = selected_generation
+    comparison_mappings = {}
     if missing_route is not None:
-        for symbol, (_source, endpoints) in selected.items():
+        for symbol, (source, endpoints) in selected.items():
             if symbol in failures or symbol in approved or symbol in planned:
                 continue
             live = tuple(row for key, value in cache.items() if key[1] == symbol for row in value.rows)
             try:
+                mapped_sessions = []
                 decision = _recover_missing_comparison(
                     client,
                     symbol,
                     endpoints,
                     live,
                     asof=mappings[symbol],
+                    prior_mappings=source.get("comparison_mappings", ()),
+                    mapped_sessions=mapped_sessions,
                     cutoff=end,
                     source_generation=source_generations.get(symbol),
                     lineage_generation=lineage_generations.get(symbol),
@@ -1181,6 +1197,8 @@ def acquire_retained(
                 if decision is not None:
                     routed_decisions[symbol] = decision
                     routed_generations[symbol] = lineage_generations[symbol]
+                    if mapped_sessions:
+                        comparison_mappings[symbol] = tuple(mapped_sessions)
             except (RuntimeError, OSError, ValueError) as error:
                 failures[symbol] = (AcquisitionFailure.from_error(error), False)
     comparison = PlannedClient(client, dict(cache))
@@ -1208,7 +1226,7 @@ def acquire_retained(
             failures[symbol] = (AcquisitionFailure.from_error(error), False)
             continue
         if on_checked is not None:
-            on_checked(symbol, decision, routed_generations.get(symbol))
+            on_checked(symbol, decision, routed_generations.get(symbol), comparison_mappings.get(symbol, ()))
         if decision.decision != "full_history":
             start = timestamp(source["latest_request"]["end_exclusive"])
             retained[symbol] = endpoints

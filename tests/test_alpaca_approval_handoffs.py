@@ -13,7 +13,7 @@ from test_alpaca_pricing_download import bar
 from test_alpaca_universe_update import CatalogueClient
 
 from libs.alpaca_lineage_build import pipeline, storage, universe_state, universe_update
-from libs.alpaca_lineage_build.work_contract import WorkPolicy
+from libs.alpaca_lineage_build.work_contract import WorkPolicy, renewed_append
 from libs.alpaca_pricing_download.download import read_pricing_views
 from libs.alpaca_pricing_download.storage import load_source
 from libs.alpaca_serving_catalogue import producer
@@ -21,6 +21,70 @@ from libs.alpaca_serving_catalogue import storage as serving_storage
 
 
 class ApprovalHandoffTests(unittest.TestCase):
+    def test_peer_failure_lends_only_the_approved_child_to_its_pending_lineage_stamp(self):
+        end = "2026-10-20"
+        parent = {"source_sha256": "before"}
+        held = {
+            "obligation_id": "advance",
+            "required_end_exclusive": end,
+            "required_history_check": True,
+            "published_source_generation": "before",
+            "published_through_exclusive": "2026-10-17T00:00:00Z",
+            "approved_history_generation": "child",
+            "pending_lineage_symbols": ["AAA"],
+            "blocked_group_symbols": ["BBB"],
+        }
+        work = {
+            "obligation_id": "advance",
+            "required_history_check": True,
+            "end_exclusive": end,
+            "outcome": {"stage": "completion", "completion": held},
+        }
+        with fixture() as case:
+
+            def approved(changes=None, generation="child", indexed=parent):
+                policy = WorkPolicy(case.store, {"symbols": {}}, {"AAA": {**work, **(changes or {})}}, [], end)
+                return policy.history_approval("AAA", generation, indexed)
+
+            with (
+                patch.object(storage, "read_receipt", side_effect=AssertionError("receipt reopened")),
+                patch.object(Path, "read_bytes", side_effect=AssertionError("pricing reopened")),
+            ):
+                self.assertTrue(approved())
+                self.assertFalse(approved(generation="different"))
+                self.assertFalse(approved(indexed={"source_sha256": "changed"}))
+                self.assertFalse(approved(indexed={"source_sha256": "child"}))
+                lookup = {"outcome": "found", "asset": {"id": "uuid", "symbol": "AAA"}}
+                prior = {**work, "required_lookups": {"AAA": lookup}, "acquisition_evidence_fingerprint": "same"}
+                renewed = {
+                    **prior,
+                    "obligation_id": "renewed",
+                    "required_group": ["AAA", "BBB"],
+                    "required_lookups": {"AAA": lookup, "BBB": {"outcome": "not_found", "asset": None}},
+                }
+                self.assertEqual("child", renewed_append(prior, renewed, "AAA", end))
+                for change in (
+                    {"acquisition_evidence_fingerprint": "different"},
+                    {"required_lookups": {"AAA": {"asset": {"id": "other", "symbol": "AAA"}}}},
+                    {"required_lookups": {}},
+                    {"required_pricing_acquisition": True},
+                    {"invalidate_pricing": True},
+                    {"pricing_end_exclusive": "2026-10-21"},
+                    {"correction_id": "new"},
+                ):
+                    self.assertIsNone(renewed_append(prior, {**renewed, **change}, "AAA", end))
+                for change in (
+                    {"obligation_id": "new"},
+                    {"end_exclusive": "2026-10-21"},
+                    {"invalidate_pricing": True},
+                    {"correction_id": "new"},
+                    {"pricing_start": "2016-01-01"},
+                    {"outcome": {"stage": "append", "completion": held}},
+                ):
+                    self.assertFalse(approved(change))
+                held["pending_lineage_symbols"] = ["BBB"]
+                self.assertFalse(approved())
+
     @contextmanager
     def ready_case(self):
         with fixture() as case:

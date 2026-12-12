@@ -222,7 +222,7 @@ def replace_rebuilt_timing(store, previous, receipt, source, pricing, pid, inter
         return {"views": views, "actions": list(action_window(receipt["evidence"], first, last))}
 
     try:
-        result = acquire_selected(store, binding, inputs, None)
+        result = acquire_selected(store, binding, inputs, None, members=interval["members"])
     except UnsupportedInterval as error:
         raise RecoveryRequired(f"split timing replacement is unsupported: {error}") from error
     if (

@@ -11,12 +11,36 @@ from test_alpaca_pricing_download import bar, snapshot
 
 from libs.alpaca_lineage_build import storage, universe_plan, update
 from libs.alpaca_lineage_build.universe_update import plan_update
+from libs.alpaca_pricing_download import dated_publication
 from libs.alpaca_pricing_download import storage as pricing
 from libs.common.debug_trace import in_context
 from libs.common.work_scope import UnexpectedStoreWork, accept_expansion, check_path, selected_work
 
 
 class WorkScopeTests(unittest.TestCase):
+    def test_dated_price_database_requires_the_selected_group_in_every_scope(self):
+        store = Path("/synthetic-store")
+        members = ("AAA", "BBB")
+        with patch.object(Path, "stat", side_effect=AssertionError("scope filesystem access")):
+            with selected_work(store, members) as scope:
+                database = dated_publication.database(store, published=True, members=members)
+                for suffix in ("-journal", "-wal", "-shm"):
+                    check_path(database.with_name(database.name + suffix), dated_members=members)
+                self.assertEqual(scope.symbols, set(members))
+            for root, selected in ((store, {"AAA"}), (store.parent, members), (None, ())):
+                with self.subTest(root=root), self.assertRaises(UnexpectedStoreWork):
+                    with selected_work(store, members), selected_work(root, selected):
+                        dated_publication.database(store, members=iter(members))
+            with self.assertRaises(UnexpectedStoreWork), selected_work(store, members):
+                dated_publication.database(store)
+            for path in (database / "payload", database.with_suffix(".other"), database.parent / "UNSELECTED"):
+                with (
+                    self.subTest(path=path),
+                    self.assertRaises(UnexpectedStoreWork),
+                    selected_work(store, members),
+                ):
+                    check_path(path, dated_members=members)
+
     def test_compact_planning_aborts_source_receipt_and_notice_reads_before_access(self):
         for stage in ("boundaries", "selection", "preview"):
             with self.subTest(stage=stage), fixture() as case:

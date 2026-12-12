@@ -12,8 +12,10 @@ from .dated_rename import provider_rows
 from .storage import regular_path
 
 
-def database(store, *, published=False):
-    return regular_path(store, "end_of_day/pricing/dated_intervals.sqlite3", published=published)
+def database(store, *, published=False, members=()):
+    return regular_path(
+        store, "end_of_day/pricing/dated_intervals.sqlite3", published=published, dated_members=members
+    )
 
 
 def _pack(value):
@@ -39,7 +41,8 @@ def assemble(store, selected, adjustments, start, end, suffix):
     output = {}
     first = max(selected["first"], start.isoformat()) if start else selected["first"]
     last = end.isoformat() if end else selected["cut"]
-    with closing(connect_sqlite(database(store, published=True), readonly=True)) as conn:
+    path = database(store, published=True, members=selected["members"])
+    with closing(connect_sqlite(path, readonly=True)) as conn:
         for mode in adjustments:
             row = conn.execute(
                 "SELECT payload FROM dated_price_views WHERE token=? AND view=?", (selected["token"], mode)
@@ -76,15 +79,17 @@ class _Restored(dict):
         return value
 
 
-def acquire_selected(store, binding, load_inputs, client, *, completed_only=False):
+def acquire_selected(store, binding, load_inputs, client, *, completed_only=False, members=()):
     """Stage input assembly, provider observations and completed output before handing off."""
     from uuid import uuid4
 
     key = json.dumps({"acquisition_version": ACQUISITION_VERSION, "selection": binding}, sort_keys=True)
-    path = database(store)
+    # Execution scope is separate from the durable key so retries keep their
+    # existing staged inputs and completed decisions.
+    path = database(store, members=members)
     # SQLite owns these sidecars on its fixed producer-controlled path.
     for suffix in ("-journal", "-wal", "-shm"):
-        regular_path(path.parent, path.name + suffix)
+        regular_path(path.parent, path.name + suffix, dated_members=members)
     if completed_only:
         if not path.exists():
             return None

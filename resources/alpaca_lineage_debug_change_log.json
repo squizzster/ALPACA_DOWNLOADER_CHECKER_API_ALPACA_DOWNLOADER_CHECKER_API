@@ -147,5 +147,15 @@
     "modifications": [
       "Expose the generic bounded split and unit-episode rules, retain completed paired frames through an optional in-memory continuation, and preserve compatibility with applicable completed generic reports under their original control bindings."
     ]
+  },
+  {
+    "modifications": [
+      "Keep applicable earlier generic reports readable under their original bindings when comparing historical successor trading."
+    ]
+  },
+  {
+    "modifications": [
+      "Retain applicable completed reports across the same-cutoff pricing route change under their original runtime bindings."
+    ]
   }
 ]

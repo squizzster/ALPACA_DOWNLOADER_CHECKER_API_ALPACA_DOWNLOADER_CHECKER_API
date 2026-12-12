@@ -121,8 +121,8 @@ class ReusedEpisodeHandoffTests(unittest.TestCase):
             self.assertTrue(contract.reusable_decision(accepted))
             self.assertFalse(contract.current_decision(accepted))
             with (
-                patch.object(contract, "PRODUCTION_CORRELATION_VERSION", 111),
-                patch.object(contract, "CORRELATION_VERSION", 111),
+                patch.object(contract, "PRODUCTION_CORRELATION_VERSION", 112),
+                patch.object(contract, "CORRELATION_VERSION", 112),
             ):
                 self.assertFalse(contract.reusable_decision(accepted))
 

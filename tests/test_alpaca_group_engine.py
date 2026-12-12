@@ -347,25 +347,135 @@ class OrdinaryGroupRetryTests(unittest.TestCase):
         return restored
 
     def test_publication_retry_consumes_completed_choices_and_all_constructed_parts(self):
+        from libs.alpaca_lineage_build import assignment_handoff, dated_price_publication, projection
+        from libs.alpaca_pricing_download.update_checks import queue_check
+
         case, client, evidence, context = self.prepared()
-        with patch.object(group_engine.storage, "publish", side_effect=OSError("publication interrupted")):
+        storage = group_engine.storage
+        write = storage.atomic_json
+        digest = storage.document_digest
+
+        def selected_generation(document):
+            self.assertNotEqual(document.get("boundary"), "alpaca_standalone_lineage", "receipt rehashed")
+            return digest(document)
+
+        with patch.object(storage, "atomic_json", side_effect=OSError("journal interrupted")) as interrupted:
             failed = self.run_group(case, client, evidence, context)
         self.assertEqual(failed["failed"], 1, failed)
+        path, journal = interrupted.call_args.args
+        self.assertEqual(path.name, ".pending.json")
+        projections = {
+            name: body for name, body in journal["documents"].items() if name.endswith(".projection.json")
+        }
+        self.assertEqual({name.split("/")[0] for name in projections}, {"GOOG", "PEER"})
         self.assertTrue(any(value.get("numerical") for value in context.group_completions.values()))
         context = self.round_trip(case, context, evidence)
+        _, revision = queue_check(case.store, "PEER")
         with ExitStack() as stack:
             for guard in self.forbid_completed():
                 stack.enter_context(guard)
-            stack.enter_context(
-                patch.object(
-                    group_engine,
-                    "make_publication",
-                    side_effect=AssertionError("completed construction repeated"),
-                )
+            for owner, name in (
+                (assignment_handoff, "produce"),
+                (assignment_handoff, "serving_ownership"),
+                (dated_price_publication, "retain"),
+                (projection, "project_receipt"),
+                (storage, "read_assignment_projection"),
+                (storage, "_validate_journal_policy"),
+                (group_engine, "make_publication"),
+            ):
+                stack.enter_context(patch.object(owner, name, side_effect=AssertionError(f"repeated {name}")))
+            stack.enter_context(patch.object(storage, "document_digest", side_effect=selected_generation))
+            installed = stack.enter_context(patch.object(storage, "atomic_json", wraps=write))
+            finish = stack.enter_context(
+                patch.object(storage, "finish_publication", wraps=storage.finish_publication)
             )
             completed = self.run_group(case, client, evidence, context)
         self.assertEqual(completed["failed"], 0, completed)
+        for symbol, receipt in finish.call_args.kwargs["receipts"].items():
+            self.assertEqual(receipt, journal["documents"][f"{symbol}/lineage.manifest.json"])
+            for handoff in receipt["assignment_handoffs"].values():
+                self.assertNotIn("_projection", handoff)
+        self.assertEqual(installed.call_args_list[0].args[1]["checks"]["checks"]["PEER"], revision)
+        self.assertEqual(
+            {
+                call.args[0].relative_to(path.parent).as_posix(): call.args[1]
+                for call in installed.call_args_list
+                if call.args[0].name.endswith(".projection.json")
+            },
+            projections,
+        )
         self.assertEqual(context.group_completions, {})
+
+    def test_interrupted_dated_price_retention_preserves_both_peers_projections(self):
+        from libs.alpaca_lineage_build import assignment_handoff, dated_price_publication
+
+        case, client, evidence, context = self.prepared()
+        retain = dated_price_publication.retain
+        retained = []
+
+        def interrupted(old, receipt, **kwargs):
+            if retained:
+                raise OSError("split timing interrupted")
+            retain(old, receipt, **kwargs)
+            retained.append(receipt["symbol"])
+
+        def resume(old, receipt, **kwargs):
+            self.assertNotIn(receipt["symbol"], retained, "completed peer repeated")
+            retain(old, receipt, **kwargs)
+
+        with patch.object(dated_price_publication, "retain", side_effect=interrupted):
+            failed = self.run_group(case, client, evidence, context)
+        self.assertEqual(failed["failed"], 1, failed)
+        storage = group_engine.storage
+        with (
+            patch.object(assignment_handoff, "produce", side_effect=AssertionError("projection rebuilt")),
+            patch.object(assignment_handoff, "serving_ownership", side_effect=AssertionError("owner rebuilt")),
+            patch.object(storage, "reusable_decision", side_effect=AssertionError("policy rechecked")),
+            patch.object(dated_price_publication, "retain", side_effect=resume),
+            patch.object(storage, "atomic_json", wraps=storage.atomic_json) as installed,
+        ):
+            completed = self.run_group(case, client, evidence, context)
+        self.assertEqual(completed["failed"], 0, completed)
+        root = installed.call_args_list[0].args[0].parent
+        self.assertEqual(
+            {
+                call.args[0].relative_to(root).parts[0]
+                for call in installed.call_args_list
+                if call.args[0].name.endswith(".projection.json")
+            },
+            {"GOOG", "PEER"},
+        )
+
+    def test_interrupted_install_leaves_only_the_frozen_journal_in_charge(self):
+        from libs.alpaca_lineage_build import assignment_handoff
+
+        case, client, evidence, context = self.prepared()
+        storage = group_engine.storage
+        write = storage.atomic_json
+
+        def interrupt(path, document, **kwargs):
+            if path.name.endswith(".projection.json") and "PEER" in path.parts:
+                raise OSError("projection installation interrupted")
+            write(path, document, **kwargs)
+
+        with patch.object(storage, "atomic_json", side_effect=interrupt):
+            failed = self.run_group(case, client, evidence, context)
+        self.assertEqual(failed["failed"], 1, failed)
+        self.assertFalse(
+            any("publication" in value.get("effects", {}) for value in context.group_completions.values())
+        )
+        with (
+            patch.object(assignment_handoff, "produce", side_effect=AssertionError("projection rebuilt")),
+            patch.object(storage, "publish", side_effect=AssertionError("restarted group publication")),
+            storage.writer_lock(case.store) as root,
+        ):
+            pending = root / ".pending.json"
+            journal = json.loads(pending.read_text())
+            self.assertTrue(OperationContext(case.store).recover_lineage(root))
+            self.assertFalse(pending.exists())
+            for name, document in journal["documents"].items():
+                if name.endswith(".projection.json"):
+                    self.assertEqual(json.loads((root / name).read_text()), document)
 
     def test_peer_construction_retry_preserves_first_constructed_source(self):
         case, client, evidence, context = self.prepared()
@@ -431,7 +541,8 @@ class OrdinaryGroupRetryTests(unittest.TestCase):
         import test_alpaca_lineage_build as fixture
 
         case, client, evidence, context = self.prepared()
-        with patch.object(group_engine.storage, "publish", side_effect=OSError("publication interrupted")):
+        storage = group_engine.storage
+        with patch.object(storage, "atomic_json", side_effect=OSError("journal interrupted")) as interrupted:
             failed = self.run_group(case, client, evidence, context)
         self.assertEqual(failed["failed"], 1, failed)
         rows = (
@@ -444,11 +555,15 @@ class OrdinaryGroupRetryTests(unittest.TestCase):
         with (
             patch.object(pipeline, "correlate", wraps=pipeline.correlate) as correlate,
             patch.object(group_engine, "make_publication", wraps=group_engine.make_publication) as construct,
+            patch.object(storage, "atomic_json", wraps=storage.atomic_json) as installed,
         ):
             completed = self.run_group(case, client, evidence, context)
         self.assertEqual(completed["failed"], 0, completed)
         self.assertGreater(correlate.call_count, 0)
         self.assertEqual(construct.call_count, 2)
+        self.assertNotEqual(
+            installed.call_args_list[0].args[1]["sources"], interrupted.call_args.args[1]["sources"]
+        )
         self.assertEqual(context.group_completions, {})
 
 

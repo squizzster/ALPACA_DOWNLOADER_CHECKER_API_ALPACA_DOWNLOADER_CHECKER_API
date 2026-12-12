@@ -231,7 +231,7 @@ def update_everything(
                     if progress:
                         progress("lineage", {"processed": len(processed), "selected": len(selected)})
 
-                stage(
+                lineage_stage = stage(
                     "lineage" if round_number == 0 else f"lineage_new_members_{round_number}",
                     run_lineage,
                     store,
@@ -254,6 +254,12 @@ def update_everything(
                     ),
                 )
             latest = context.select_summary()
+            if selected and work_policy is not None and lineage_stage["failed"]:
+                from .covered_history import checkpoint_appends
+
+                checkpoint_appends(
+                    work_policy, context, publications, latest["entries"], context.index, completed_scopes
+                )
             remaining = {
                 e["symbol"]
                 for e in latest["entries"]

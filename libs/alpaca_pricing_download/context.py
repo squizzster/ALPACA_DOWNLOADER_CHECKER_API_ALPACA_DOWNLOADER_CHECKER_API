@@ -19,7 +19,7 @@ class PricingContext:
     late_bar_requirements: dict = field(default_factory=dict, compare=False)
 
 
-def accept_context(store, context=None):
+def accept_context(store, context=None, *, accepted_store=None):
     store = Path(store).absolute()
     if context is not None:
         if context.store != store:
@@ -29,5 +29,10 @@ def accept_context(store, context=None):
         # publication generation checks remain with the selected ticker owner.
         return context
     validate_version()
-    initialize_store(store)
+    # Lineage already accepted the same store manifest and ancestor paths.
+    # Standalone pricing still owns initialization on first entry.
+    if accepted_store is None:
+        initialize_store(store)
+    elif accepted_store.store != store:
+        raise DownloadError("store acceptance belongs to another store")
     return PricingContext(store)

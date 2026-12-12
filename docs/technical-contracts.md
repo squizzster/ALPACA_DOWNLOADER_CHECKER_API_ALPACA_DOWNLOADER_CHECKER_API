@@ -31,8 +31,9 @@ numerical decisions and frozen-journal installation authority.
 [Evidence and pending obligations](lineage.md#sourced-event-facts)
 
 Per-invocation [OperationContext](../libs/alpaca_lineage_build/context.py) holds coherent, accepted
-compatibility/index/summary views. Revisions and publisher-returned changes refresh them. No persistent cache or
-alternative authority. Changed inputs invalidate only dependent work.
+compatibility/index/summary views. Whichever of pricing and lineage first accepts the store manifest
+lends that acceptance to the other for the same store. Each owner retains its own runtime checks.
+Revisions and publisher-returned changes refresh the views. Changed inputs invalidate only dependent work.
 
 Lineage computation revision 2 rebuilds earlier derived decisions from complete retained inputs. Receipt/index
 revisions govern only after publication. Pricing and metadata acceptance remain independent. Explicit rebuild
@@ -517,8 +518,11 @@ plans report actual selections as responses arrive.
 
 For a conditional lagging retained dependency, run adaptive acquisition on the missing suffix first. A completed empty suffix
 leaves retained endpoints, payloads and coverage untouched, without historical comparison. Nonempty selects
-ordinary dependency acquisition. After mandatory generation-bound first/tail `all` comparison, consume the same
-in-memory responses, hashes and decision. Failed/incompletely paginated selections stay pending. Across
+ordinary dependency acquisition. Use the daily first/tail `all` approval when its source generation,
+mapping, cutoff, work obligation and any lineage route still apply. Compare only in the absence of an
+applicable decision. Consume the selected suffix responses, hashes and decision once. Append can use
+decoded partitions and their publication documents held for the selected store and boundary generations.
+Failed/incompletely paginated selections stay pending. Across
 subsequent boundary failures in the operation, successful partial responses/completed acquisitions retain their
 generation, mapping and exact request scope. Retry only unfinished observations. Metadata activity/inactivity
 cannot substitute.
@@ -566,6 +570,21 @@ must name the successor. A competing or later rename involving either label with
 route. Request only the missing session, keep its returned ticker and mapping date, and compare the actual bar.
 A completed check outside the daily summary carries the selected pricing and lineage generations. A change
 to either generation invalidates that routed approval, including after a standalone stage handoff.
+
+During a daily or dependency check, the provider may omit a selected `all` session for a ticker.
+An alternate mapping requires one exact own-label asset in one membership, with that
+membership alone assigned on the date and no rename involving the ticker. For a session earlier than the
+last trading day before a single intervening split, exact native old and new CUSIP observations can bind
+distinct same-label assets to that owner. Use the last pre-split session as the mapping date in that case,
+even at unchanged coverage or when the post-split asset is active. Without this split evidence, only
+an inactive asset can use a strictly earlier rolling mapping. An unchanged mapping
+without a distinct route leaves the comparison incomplete. An advancing dependency records a successful
+alternate session, mapping date, owner and asset ID in
+`comparison_mappings` on the pricing source. This is bounded by the first and up to ten tail sessions.
+Future advances request the current mapping first. Only a new omission under the same accepted ownership
+can select the earlier successful mapping for that date. The provider must supply the observation again.
+An absent or differing mapped observation leaves the work with pricing. A match preserves the new mapping
+for the suffix. A successful direct comparison supersedes the fallback and full replacement drops it.
 
 Successive owners of one ticker: compact index supplies dated scope from completed merger boundary and former
 owner's last selected observation. Before request planning, select matching scope for first/tail observations.
@@ -712,7 +731,9 @@ active histories.
 During daily boundary acceptance, work selection and estimation, the compact-only
 [scope guard](../libs/common/work_scope.py) rejects ticker reads, notices, locks and payload paths at
 pricing/lineage APIs before filesystem access. After selection it permits selected complete groups, summary
-maintenance, late-bar sources and pending serving components. Completed metadata dependency/serving-component
+maintenance, late-bar sources and pending serving components. The shared `dated_intervals.sqlite3` file
+and its SQLite sidecars require a nonempty pricing group in the same store, selected by every enclosing
+scope. Access to this database does not expand the group. Completed metadata dependency/serving-component
 handoffs may explicitly expand scope. Unexpected path/inventory aborts via terminal CLI error, releases locks
 and closes spans. Per-symbol retries cannot swallow it. Workers inherit scope. A latched violation rejects
 subsequent owner access and successful scope completion even after a caught worker exception. Lexical checks
@@ -780,7 +801,9 @@ mapping and exact suffix bounds. Restart consumes it while applicable. Independe
 own observations. Older work lacking producer result must obtain selection.
 
 Lineage retry uses published group's required span. Workflow cutoff alone cannot extend lagging peer coverage.
-Applicable empty suffix can satisfy dependency check while its stored endpoint stays fixed. Independent
+Applicable empty suffix can satisfy dependency check while its stored endpoint stays fixed. When a group
+expands, an inherited correction ID already present on the selected source preserves this behavior if no
+separate pricing contract is outstanding. The selection must cover the required end. Independent
 coverage/mapping/correction/numerical obligations keep their conditions. For an independently required advance
 whose full replacement already published, exact correction ID, predecessor generation, mapping and selected
 cutoff approve the suffix even after leaving summary membership. Daily/focused lineage journal that coverage via
@@ -846,6 +869,17 @@ fingerprint and correction ID. Later bookkeeping preserves that scope. A newer d
 widen earlier approval. Producer-derived approvals require actual lineage index generation independently of
 summary. Missing mapping evidence selects metadata/lineage recovery before provider work. Another price
 comparison cannot provide it.
+
+**Interrupted group after append.** When an independent peer fails during lineage, pricing may already
+have advanced its selected source. A version 2 `covered_history` checkpoint binds the installed child
+publication and matching summary entry to the unfinished obligation, store, target, correction and applicable
+mapping. The parent comparison has been consumed. On retry, restore only the approved child, without
+fabricating a child comparison or carrying the parent's observations onto the new generation. The pricing
+lock protects source selection. Consumers of a resumed group can reuse each selected manifest and digest
+while its selector is unchanged. A changed source, mapping, route generation or cutoff selects new work.
+A legacy completion report can lend the approved child generation for its pending lineage stamp while
+the predecessor, obligation and pricing scope still match. Metadata refinement can renew the work ID
+while retaining that exact approval under unchanged pricing and asset bindings.
 
 **Durable corrections.** Peer approvals held only in memory expire with the operation. Pending corrections retain scope, cause,
 source generation, mapping, coverage and usable observations. Consume applicable pending decisions without

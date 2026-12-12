@@ -219,16 +219,7 @@ def refresh_existing(
 
     def scope_applies(scope, symbol):
         requirement = work_policy.work.get(symbol, {}) if work_policy else {}
-        if scope.covered_obligation_id and requirement.get("obligation_id") != scope.covered_obligation_id:
-            return False
-        fingerprint = acquisition_fingerprint(requirement) if requirement.get("invalidate_pricing") else None
-        if requirement.get("invalidate_pricing") and fingerprint is None:
-            return False
-        return scope.applies(
-            end_date,
-            fingerprint,
-            requirement.get("correction_id"),
-        )
+        return scope.permits(end_date, requirement)
 
     upgraded = {}
     legacy = [entry for entry in snapshot["entries"] if in_scope(entry) and entry.get("tail_all") is None]

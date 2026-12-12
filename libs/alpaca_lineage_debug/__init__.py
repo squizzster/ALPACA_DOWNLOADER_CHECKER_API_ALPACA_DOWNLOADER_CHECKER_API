@@ -1,6 +1,6 @@
 """Read-only lineage research and visibility; production publication is separate."""
 
-VERSION = 29
+VERSION = 31
 SCHEMA_VERSION = 1
 
 
@@ -23,6 +23,36 @@ def accept_report(value, operation, *, allow_previous=False):
     binding = implementation_binding()
     bindings = [binding]
     current = tuple(binding[name] for name in ("debug", "policy_lab", "correlation_runtime", "lineage_runtime"))
+    if (allow_previous or operation == "coverage") and current == (31, 30, 118, 148):
+        # A missing pricing observation changes no completed ownership decisions.
+        binding = {**binding, "debug": 30, "lineage_runtime": 147}
+        bindings.append(binding)
+        current = (30, 30, 118, 147)
+    if (allow_previous or operation == "coverage") and current == (30, 30, 118, 147):
+        # Older reports retain their original implementation and policy bindings.
+        binding = {**binding, "debug": 29, "policy_lab": 29, "correlation_runtime": 117, "lineage_runtime": 146}
+        bindings.append(binding)
+        current = (29, 29, 117, 146)
+    if (allow_previous or operation == "coverage") and current == (29, 29, 117, 146):
+        # Durable pricing approvals do not alter lineage inference.
+        binding = {**binding, "lineage_runtime": 145}
+        bindings.append(binding)
+        current = (29, 29, 117, 145)
+    if (allow_previous or operation == "coverage") and current == (29, 29, 117, 145):
+        # Dependency routing and completion retain the same assignment semantics.
+        binding = {**binding, "lineage_runtime": 144}
+        bindings.append(binding)
+        current = (29, 29, 117, 144)
+    if (allow_previous or operation == "coverage") and current == (29, 29, 117, 144):
+        # Retained comparison routing consumes existing ownership without changing inference.
+        binding = {**binding, "lineage_runtime": 143}
+        bindings.append(binding)
+        current = (29, 29, 117, 143)
+    if (allow_previous or operation == "coverage") and current == (29, 29, 117, 143):
+        # Daily acquisition and publication fixes preserve completed diagnostic decisions.
+        binding = {**binding, "lineage_runtime": 142}
+        bindings.append(binding)
+        current = (29, 29, 117, 142)
     if (allow_previous or operation == "coverage") and current == (29, 29, 117, 142):
         # Split-timing fragment publication leaves applicable diagnostic decisions intact.
         binding = {**binding, "lineage_runtime": 141}

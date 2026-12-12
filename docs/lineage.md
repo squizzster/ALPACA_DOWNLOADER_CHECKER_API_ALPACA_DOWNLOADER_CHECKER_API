@@ -831,11 +831,19 @@ predecessor’s last traded and middle ticker’s first traded sessions through 
 source. Adjacent sessions, matching raw observations and no competing occupant support the middle label on observed
 dates. Conflicting owners/observations preserve ordinary assessment and the action retains its processing date.
 
-A processing-date-only rename can also use a complete predecessor request ending immediately before successor
-history begins. Require one direct unchanged-UUID/CUSIP route, agreeing active CUSIP and successor lookups
-identifying the security, complete coverage of early successor sessions in eight views and traded raw rows. Date
-only observed sessions and preserve processing date. A competing occupant, structural action or explicit earlier
-boundary retains ordinary assessment.
+For a processing-date-only rename, the predecessor request must cover the processing date. Its last observations
+must match an informative suffix on the continuing series. One direct route must preserve UUID and CUSIP.
+Exact successor and CUSIP lookups must identify that same security under the successor label. Today's exchange
+and trading permissions cannot date the change. Require complete action coverage for both labels and matching
+session grids across all eight views. The successor must trade on every intervening session and on the processing
+date. Assign only the observed intervening sessions and record that the effective rename date remains unknown.
+
+An inactive, nontradable lookup of the retired label can coexist with this evidence. If it has dated claims,
+each must resolve to a positive cash dividend on that label with all supplied dates strictly before the last
+predecessor session. Those earlier distributions do not place a rival on the intervening trades. A competing
+successor owner, unresolved overlapping claim, intervening structural action, or explicit effective or ex-date
+leaves the ordinary assessment in force. Preserve earlier assignments, the provider processing date and
+existing identity membership. Completed decisions keep their original policy on retry.
 
 An exact one-for-one main component of a dated unit separation can establish bounded arrival from its own trades
 before a later processing-only rename. Keep provider dates and other component assignments. A second applicable

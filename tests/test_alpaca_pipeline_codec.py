@@ -43,7 +43,7 @@ class PipelineCodecTests(unittest.TestCase):
             roundtrip(RowCorrelationRule(existing.name, lambda context: None))
 
     def test_complete_pricing_acceptances_keep_values_scope_and_aliases(self):
-        row = ("2026-11-10T21:00:00Z", "1", "1", "1", "1", "1", "1", "1")
+        row = ("2026-11-06T21:00:00Z", "1", "1", "1", "1", "1", "1", "1")
         comparison = HistoryComparison("unchanged", (), (row,))
         selection = EndpointSelection(
             "/synthetic",
@@ -54,6 +54,7 @@ class PipelineCodecTests(unittest.TestCase):
             (row,),
             comparison=comparison,
             lineage_generation="receipt-generation",
+            comparison_mappings=(("2026-11-06", "2026-11-09", "owner", "asset"),),
         )
         publication = FullPublicationAcceptance(
             Path("/synthetic"),

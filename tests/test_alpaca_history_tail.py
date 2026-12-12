@@ -144,6 +144,31 @@ class HistoryTailTests(unittest.TestCase):
         with self.assertRaisesRegex(DownloadError, "durable pricing lineage generation"):
             EndpointSelection.from_document({**document, "lineage_generation": "receipt"})
 
+    def test_retained_mapping_binding_survives_json_and_expires_with_the_route(self):
+        history = rows(3)
+        mappings = (("2026-10-20", "2026-10-23", "owner", "asset"),)
+        selected = EndpointSelection(
+            "store",
+            "FUTURE",
+            "generation",
+            "2026-10-24",
+            "2026-10-24",
+            tuple(endpoints_of({name: history for name in ADJUSTMENTS}).items()),
+            matched=True,
+            tail_all=history,
+            comparison=HistoryComparison("unchanged", (), history),
+            lineage_generation="a" * 64,
+            comparison_mappings=mappings,
+        )
+        doc = json.loads(json.dumps(selected.document()))
+        restored = EndpointSelection.from_document(doc)
+        self.assertEqual(restored.comparison_mappings, mappings)
+        self.assertEqual(json.loads(json.dumps(restored.document())), doc)
+        self.assertNotIn("comparison_mappings", restored.for_lineage("b" * 64).document())
+        for invalid in ([], [None], [mappings[0]] * 2, [("2026-10-20", "2026-10-24", "owner", "asset")]):
+            with self.subTest(value=invalid), self.assertRaises(DownloadError):
+                EndpointSelection.from_document({**doc, "comparison_mappings": invalid})
+
     def test_tail_must_be_ten_or_the_complete_short_history(self):
         history = rows(20)
         self.assertEqual(validate_tail(history[-10:], history[0], history[-1]), history[-10:])

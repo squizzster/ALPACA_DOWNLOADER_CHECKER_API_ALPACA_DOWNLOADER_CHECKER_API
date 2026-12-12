@@ -688,5 +688,10 @@
     "modifications": [
       "Bound a reused rename predecessor and the observed successor seam using native component evidence and separated trading episodes. Preserve same-identity continuity and leave uncertain historical UUIDs and earlier traded ownership unresolved."
     ]
+  },
+  {
+    "modifications": [
+      "Use the observed same-issue trading transition before a rename processing date independently of present listing venue and tradability. Preserve competing ownership, explicit dates and the prior policy."
+    ]
   }
 ]

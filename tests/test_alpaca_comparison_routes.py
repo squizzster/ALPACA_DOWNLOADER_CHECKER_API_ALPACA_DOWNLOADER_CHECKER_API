@@ -150,7 +150,205 @@ def successor_receipt():
     return value
 
 
+def inactive_receipt(symbol="FUTURE", generation="generation"):
+    return {
+        "symbol": symbol,
+        "source_sha256": generation,
+        "pricing_request": {
+            "symbol": symbol,
+            "history_start": "2016-01-01T00:00:00Z",
+            "end_exclusive": "2026-10-15T00:00:00Z",
+            "asof": "2026-10-15",
+        },
+        "identity_memberships": [
+            {
+                "security_id": "public",
+                "member_alpaca_asset_ids": ["earlier", "later"],
+                "member_tickers": [symbol],
+            }
+        ],
+        "identity_intervals": [{"from": "2016-01-04", "to": "2026-10-14", "security_id": "public"}],
+        "evidence": {
+            "asset_lookups": [
+                {
+                    "lookup_kind": "symbol",
+                    "lookup": symbol,
+                    "found": True,
+                    "asset": {"id": "later", "symbol": symbol, "status": "inactive", "class": "us_equity"},
+                }
+            ],
+            "symbol_changes": [],
+        },
+    }
+
+
 class ComparisonRouteTests(unittest.TestCase):
+    def test_pre_split_session_uses_only_native_cusips_in_the_existing_membership(self):
+        for symbol in ("FUTURE", "ANOTHER"):
+            receipt = inactive_receipt(symbol)
+            index = {"symbols": {symbol: {"source_sha256": "generation", "sha256": "lineage"}}}
+            evidence = receipt["evidence"]
+            split = {
+                "action_type": "reverse_split",
+                "symbol": symbol,
+                "ex_date": "2024-08-19",
+                "old_cusip": "old",
+                "new_cusip": "new",
+            }
+            evidence["provider_corporate_actions"] = [split]
+            for key, uuid in (("old", "earlier"), ("new", "later")):
+                evidence["asset_lookups"].append(
+                    {
+                        "lookup_kind": "cusip",
+                        "lookup": key,
+                        "found": True,
+                        "outcome": "found",
+                        "http_status": 200,
+                        "asset": {"class": "us_equity", "id": uuid, "symbol": symbol},
+                    }
+                )
+
+            def mapping(value, day="2016-01-04", asof="2026-10-17"):
+                with patch.object(lineage_storage, "read_receipt", return_value=value) as read:
+                    route = route_selector(None, index)(symbol, day, "generation", asof)
+                    read.assert_called_once()
+                return (route["asof"], route["asset_id"]) if route else None
+
+            prior = ("2026-10-15", "later")
+            self.assertEqual(mapping(receipt), ("2024-08-16", "earlier"))
+            self.assertEqual(mapping(receipt, "2024-08-19"), prior)
+            self.assertEqual(mapping(receipt, "2024-08-16"), prior)
+            self.assertIsNone(mapping(receipt, "2024-08-16", asof=prior[0]))
+            self.assertIsNone(mapping(receipt, asof="2026-10-14"))
+            self.check_same_cutoff_split(symbol, receipt, index)
+            active = copy.deepcopy(receipt)
+            active["evidence"]["asset_lookups"][0]["asset"]["status"] = "active"
+            self.assertEqual(mapping(active), ("2024-08-16", "earlier"))
+            self.assertIsNone(mapping(active, "2024-08-19"))
+            self.check_same_cutoff_split(symbol, active, index)
+            for case in ("absent", "other", "competing", "different", "unrelated", "overlay", "duplicate"):
+                with self.subTest(symbol=symbol, case=case):
+                    value = copy.deepcopy(receipt)
+                    facts = value["evidence"]
+                    lookups = facts["asset_lookups"]
+                    if case == "absent":
+                        lookups.pop()
+                    elif case == "other":
+                        lookups[-2]["asset"]["id"] = "unbound"
+                    elif case == "competing":
+                        value["identity_memberships"].append(
+                            {
+                                "member_alpaca_asset_ids": ["earlier"],
+                                "security_id": "competitor",
+                                "member_tickers": [],
+                            }
+                        )
+                    elif case == "different":
+                        lookups[-1]["asset"]["id"] = "another"
+                    elif case == "unrelated":
+                        lookups[-2]["asset"]["symbol"] = "OTHER"
+                    elif case == "overlay":
+                        facts["corporate_actions"] = facts["provider_corporate_actions"]
+                        facts["provider_corporate_actions"] = []
+                    else:
+                        lookups.append(lookups[-1])
+                    self.assertEqual(mapping(value), prior)
+                    self.assertIsNone(mapping(value, asof=prior[0]))
+                    lookups[0]["asset"]["status"] = "active"
+                    self.assertIsNone(mapping(value))
+                    self.assertIsNone(mapping(value, asof=prior[0]))
+
+    def check_same_cutoff_split(self, symbol, receipt, index):
+        selected = entry(symbol)
+        selected["source_sha256"] = "generation"
+        first = bar("2016-01-04", t="2016-01-04T05:00:00Z")
+        selected["first_all"] = [str(first[key]) for key in FIELDS]
+        for supplied in (True, False):
+            requests = []
+
+            def get_page(params):
+                self.assertEqual(params["symbols"], symbol)
+                self.assertEqual(params["adjustment"], "all")
+                key = (params["start"][:10], params["asof"])
+                self.assertNotIn(key, requests)
+                requests.append(key)
+                if key == ("2026-10-14", selected["asof"]):
+                    return {"bars": {symbol: [bar()]}}
+                if key == ("2016-01-04", "2024-08-16") and supplied:
+                    return {"bars": {symbol: [first]}}
+                return {"bars": {}}
+
+            with (
+                self.subTest(symbol=symbol, supplied=supplied),
+                patch.object(lineage_storage, "read_receipt", return_value=receipt) as read,
+                patch.object(Path, "open", side_effect=AssertionError("historical payload read")),
+                patch.object(live_check, "compare_history", wraps=live_check.compare_history) as compare,
+            ):
+                result = live_check.verify(
+                    snapshot(selected), get_page, missing_route=routes.missing_summary_route(None, index)
+                )
+                self.assertEqual(
+                    requests,
+                    [
+                        ("2016-01-04", selected["asof"]),
+                        ("2026-10-14", selected["asof"]),
+                        ("2016-01-04", "2024-08-16"),
+                    ],
+                )
+                read.assert_called_once()
+                self.assertEqual(result["complete"], supplied)
+                self.assertEqual(result["matched"], [symbol] if supplied else [])
+                self.assertEqual(compare.call_count, int(supplied))
+
+    def test_missing_inactive_observation_requires_the_original_mapping_and_one_accepted_owner(self):
+        index = {"symbols": {"FUTURE": {"source_sha256": "generation", "sha256": "lineage"}}}
+        receipt = inactive_receipt()
+        select = route_selector(None, index)
+        with patch.object(lineage_storage, "read_receipt", return_value=receipt) as read:
+            self.assertIsNone(select("FUTURE", "2016-01-04", "other", "2026-10-17"))
+            read.assert_not_called()
+            for day in ("2016-01-04", "2026-10-14"):
+                self.assertEqual(
+                    select("FUTURE", day, "generation", "2026-10-17"),
+                    {
+                        "symbol": "FUTURE",
+                        "owner": "public",
+                        "asset_id": "later",
+                        "lineage_generation": "lineage",
+                        "asof": "2026-10-15",
+                    },
+                )
+            for day, mapping in (
+                ("2016-01-03", "2026-10-17"),
+                ("2026-10-15", "2026-10-17"),
+                ("2016-01-04", "2026-10-15"),
+                ("2016-01-04", "2026-10-14"),
+            ):
+                self.assertIsNone(select("FUTURE", day, "generation", mapping))
+            read.assert_called_once()
+
+        for change in ("active", "foreign", "competing", "unassigned", "renamed", "pinned"):
+            value = inactive_receipt()
+            current = value["evidence"]["asset_lookups"][0]["asset"]
+            if change == "active":
+                current["status"] = "active"
+            elif change == "foreign":
+                current["id"] = "other"
+            elif change == "competing":
+                value["identity_intervals"].append({**value["identity_intervals"][0], "security_id": "other"})
+            elif change == "unassigned":
+                value["identity_intervals"].clear()
+            elif change == "renamed":
+                value["evidence"]["symbol_changes"].append(
+                    {"old_symbol": "FUTURE", "new_symbol": "NEXT", "process_date": "2026-09-01"}
+                )
+            else:
+                value["pricing_request"]["asof"] = "2025-10-15"
+            with self.subTest(change=change), patch.object(lineage_storage, "read_receipt", return_value=value):
+                self.assertIsNone(
+                    route_selector(None, index)("FUTURE", "2016-01-04", "generation", "2026-10-17")
+                )
+
     def test_old_source_missing_first_uses_successor_at_original_mapping_with_literal_prices(self):
         first = bar("2019-06-03")
         value = successor_receipt()

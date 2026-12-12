@@ -82,6 +82,72 @@ def peer_source(store):
 
 
 class LineageRetryWorkflowTests(TestCase):
+    def test_installed_append_survives_failed_peer_only_for_its_selected_advance(self):
+        for later in (False, True):
+            with self.subTest(later=later), fixture() as case:
+                store = seed_group(case, inactive_second=True)
+                assets = {"AAA": asset("AAA"), "BBB": {**asset("BBB"), "status": "inactive"}}
+                identity = ActionCatalogueClient(
+                    list(assets.values()), [rename()], exact={**assets, "111111111": assets["BBB"]}
+                )
+                case.live = {"AAA": [*case.old, bar("2026-10-19")], "BBB": list(case.old)}
+
+                def update(end):
+                    return run_update(
+                        store,
+                        end,
+                        pricing_client=case.pricing,
+                        identity_client=identity,
+                        registry=case.registry,
+                        retry_blocked=True,
+                    )
+
+                def unavailable(params):
+                    if params["symbols"] == "BBB":
+                        raise DownloadError("peer unavailable")
+                    return case.page(params)
+
+                with patch.object(case.pricing, "_get", side_effect=unavailable):
+                    self.assertFalse(update(END)["complete"])
+                held = universe_state.read_state(store, symbols=["AAA"])["work"]["AAA"]
+                saved = held["covered_history"]
+                self.assertEqual(saved["version"], 2)
+                self.assertEqual(
+                    saved["publication"]["source_sha256"],
+                    held["outcome"]["completion"]["approved_history_generation"],
+                )
+                self.assertNotIn("live_all", saved)
+                case.pages.clear()
+                if later:
+                    case.live["AAA"].append(bar("2026-10-20"))
+                    resumed = update("2026-10-21")
+                    starts = [
+                        p["start"][:10] for p in case.pages if p["symbols"] == "AAA" and p["adjustment"] == "all"
+                    ]
+                    self.assertEqual(starts, ["2016-01-04", "2026-10-16", "2026-10-20"])
+                else:
+                    opened = set()
+                    read = Path.read_bytes
+
+                    def once(path):
+                        if "pricing" in path.parts:
+                            self.assertNotIn(path, opened)
+                            opened.add(path)
+                            self.assertIn(
+                                path.name, {"source.manifest.json", "month.manifest.json", "raw.csv.gz"}
+                            )
+                        return read(path)
+
+                    with patch.object(Path, "read_bytes", once):
+                        resumed = update(END)
+                    self.assertEqual(
+                        [(p["symbols"], p["adjustment"], p["start"][:10]) for p in case.pages],
+                        [("BBB", "raw", "2026-10-17"), ("BBB", "all", "2026-10-17")],
+                    )
+                    self.assertEqual({p.parent.name for p in opened if p.name == "source.manifest.json"}, GROUP)
+                self.assertTrue(resumed["complete"], resumed["failures"])
+                self.assertEqual(universe_state.count_pending(store), 0)
+
     def test_group_failure_keeps_empty_dependency_without_acquiring_or_extending_peer(self):
         with advancing_group() as (case, store, _, update):
             before = peer_source(store)

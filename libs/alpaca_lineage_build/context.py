@@ -29,6 +29,16 @@ class HistoryScope:
             and (correction_id is None or self.correction_id == correction_id)
         )
 
+    def permits(self, target, requirement):
+        from .work_contract import acquisition_fingerprint
+
+        if self.covered_obligation_id and requirement.get("obligation_id") != self.covered_obligation_id:
+            return False
+        fingerprint = acquisition_fingerprint(requirement) if requirement.get("invalidate_pricing") else None
+        if requirement.get("invalidate_pricing") and fingerprint is None:
+            return False
+        return self.applies(target, fingerprint, requirement.get("correction_id"))
+
 
 class OperationContext:
     # TRUST BOUNDARY: these are accepted producer selectors for one operation,
@@ -90,13 +100,30 @@ class OperationContext:
             raise LineageError("completed history acceptance lacks its required request-scope handoff")
         return selected[1]
 
+    def dependency_comparison(self, symbol, source, generation, target, requirement, lineage_generation):
+        """Lend the daily decision for this source's already selected advance."""
+        prior = self.history_comparisons.get(symbol)
+        if prior is None or len(prior) > 4 or prior[1] != generation or not prior[2].matched:
+            return None
+        entry, _, decision = prior[:3]
+        route = prior[3] if len(prior) == 4 else None
+        request = source["latest_request"]
+        if (
+            entry["asof"] != request["asof"]
+            or entry["end_exclusive"] != request["end_exclusive"]
+            or (route is not None and route != lineage_generation)
+            or not self.history_scope("comparison", symbol, prior).permits(target, requirement)
+        ):
+            return None
+        return decision, route
+
     @traced("accept_store")
     def accept_store(self):
         # Store format and ancestor-path compatibility are immutable for this
         # operation. Lend that acceptance to each owning stage; ticker pricing
         # generations and publication selectors retain their own checks.
         if self._accepted_store is None:
-            self._accepted_store = storage.accept_store(self.store)
+            self._accepted_store = storage.accept_store(self.store, pricing=self._pricing)
         return self._accepted_store
 
     @traced("accept_policy")
@@ -145,7 +172,7 @@ class OperationContext:
         return recovered
 
     def pricing(self):
-        self._pricing = pricing_context(self.store, self._pricing)
+        self._pricing = pricing_context(self.store, self._pricing, accepted_store=self._accepted_store)
         return self._pricing
 
     @traced("select_index")

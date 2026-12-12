@@ -1,7 +1,7 @@
 """Small publication-owned comparison rows; never a second pricing store."""
 
 from dataclasses import asdict, dataclass, replace
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
 from libs.common.debug_trace import event
@@ -11,6 +11,25 @@ from .contract import ADJUSTMENTS, COLUMNS, NEW_YORK, SUPPORTED_VERSIONS, VERSIO
 
 TAIL_SIZE = 10
 TAIL_VERSION = 32
+
+
+def validate_comparison_mappings(values, request_asof):
+    """Check the optional selector's own bounded request provenance, without opening prices."""
+    seen = set()
+    if not isinstance(values, (list, tuple)) or not 1 <= len(values) <= TAIL_SIZE + 1:
+        raise DownloadError("invalid retained comparison mappings")
+    for row in values:
+        if not isinstance(row, (list, tuple)) or len(row) != 4 or not all(isinstance(v, str) and v for v in row):
+            raise DownloadError("invalid retained comparison mapping")
+        day, mapping, _, _ = row
+        try:
+            if not date.fromisoformat(day) < date.fromisoformat(mapping) < date.fromisoformat(request_asof):
+                raise ValueError
+        except (TypeError, ValueError) as error:
+            raise DownloadError("invalid retained comparison mapping date") from error
+        if day in seen:
+            raise DownloadError("duplicate retained comparison mapping")
+        seen.add(day)
 
 
 class Endpoints(dict):
@@ -206,9 +225,13 @@ class EndpointSelection:
     comparison: HistoryComparison | None = None
     comparison_asof: str | None = None
     lineage_generation: str | None = None
+    # Successful same-label fallback requests, never substitute prices.
+    comparison_mappings: tuple = ()
 
     def document(self):
         values = asdict(self)
+        if not self.comparison_mappings:
+            values.pop("comparison_mappings")
         if self.lineage_generation is None:
             values.pop("lineage_generation")
             return {"schema_version": 1, **values}
@@ -232,6 +255,11 @@ class EndpointSelection:
                 or comparison.get("decision") not in ("unchanged", "latest_session")
             ):
                 raise DownloadError("invalid dated durable pricing selection")
+        if "comparison_mappings" in values:
+            if document["schema_version"] != 2 or comparison.get("decision") != "unchanged":
+                raise DownloadError("unbound comparison mappings")
+            validate_comparison_mappings(values["comparison_mappings"], values.get("asof"))
+            values["comparison_mappings"] = tuple(tuple(row) for row in values["comparison_mappings"])
         if comparison is not None:
             if comparison.get("decision") not in ("unchanged", "latest_session", "full_history"):
                 raise DownloadError("invalid durable pricing decision")
@@ -293,6 +321,7 @@ class EndpointSelection:
             comparison=None,
             comparison_asof=None,
             lineage_generation=None,
+            comparison_mappings=(),
         )
 
     def consume(self, store, symbol, generation, end, asof, *, lineage_generation=None):

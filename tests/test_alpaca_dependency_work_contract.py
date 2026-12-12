@@ -14,6 +14,65 @@ from libs.alpaca_lineage_build.work_contract import (
 
 
 class DependencyWorkContractTests(TestCase):
+    def test_inherited_completed_correction_does_not_turn_empty_dependency_into_an_advance(self):
+        with fixture() as case:
+            store = seed_group(case, inactive_second=True)
+            index = storage.read_index(store / "end_of_day/lineage")
+            entries = index["symbols"]
+            group = set(entries)
+            end = "2026-10-20"
+            entries["AAA"]["projection"]["processed_through"] = end
+            peer = entries["BBB"]
+            projection = peer["projection"]
+            projection["history_correction_id"] = "inherited"
+            item = obligation(
+                {
+                    "status": "retry",
+                    "reasons": ["dependency_reconciliation"],
+                    "required_group": sorted(group),
+                    "end_exclusive": end,
+                    "pricing_end_exclusive": end,
+                    "correction_id": "inherited",
+                }
+            )
+            generation = peer["source_sha256"]
+            for change in (
+                {"correction_id": "other"},
+                {"pricing_correction": {"scope": "full_history"}},
+                {"required_history_check": True},
+                {"required_pricing_acquisition": True},
+                {"pricing_end_exclusive": "2026-10-21"},
+                {"invalidate_pricing": True},
+                {"required_group": [*group, "NEW"]},
+                {"reasons": ["explicit_pricing_acquisition"]},
+                {},
+            ):
+                with self.subTest(change=change):
+                    current = {**item, **change}
+                    policy = WorkPolicy(store, index, {"BBB": current}, [], end)
+                    source = {
+                        "latest_request": {"end_exclusive": projection["processed_through"]},
+                        "history_correction_id": "inherited",
+                    }
+                    self.assertIsNone(policy.satisfying_entry("BBB", entries, {}))
+                    for key in (
+                        ("BBB", "other", end),
+                        ("BBB", generation, "2026-10-19"),
+                        ("BBB", generation, end),
+                    ):
+                        policy.empty_suffixes = {key}
+                        applies = not change and key == ("BBB", generation, end)
+                        self.assertEqual(
+                            policy.accept_indexed_dependencies(group, end, entries, {}, {}), applies
+                        )
+                        if "required_group" not in change:
+                            self.assertEqual(
+                                policy._covers_group_input("BBB", current, source, generation, end), applies
+                            )
+                    if not change:
+                        self.assertIs(policy.satisfying_entry("BBB", entries, {}), peer)
+                        self.assertIsNone(policy.satisfying_entry("BBB", entries, {"AAA": "new"}))
+
     def test_only_lineage_only_legacy_work_can_use_conditional_coverage(self):
         item = {
             "reasons": ["dependency_reconciliation", "unfinished_lineage"],

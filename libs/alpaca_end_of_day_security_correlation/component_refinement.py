@@ -341,7 +341,9 @@ def membership_policy_version(selected):
     # Distribution can supply new completed ownership, but the membership
     # producer still consumes the same exact receipt and evidence bindings.
     return (
-        94 if version in (95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110) else version
+        94
+        if version in (95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111)
+        else version
     )
 
 

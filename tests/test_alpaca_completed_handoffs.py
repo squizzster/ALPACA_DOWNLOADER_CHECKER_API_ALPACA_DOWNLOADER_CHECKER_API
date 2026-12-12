@@ -295,14 +295,42 @@ class AcceptedOperationTests(unittest.TestCase):
             with (
                 patch.object(check_summary, "read_snapshot", side_effect=snapshot),
                 patch.object(
-                    pricing_context, "initialize_store", wraps=pricing_context.initialize_store
-                ) as initialize,
+                    pricing_context, "initialize_store", side_effect=AssertionError("accepted store reopened")
+                ),
+                patch.object(storage, "check_store", wraps=storage.check_store) as accept,
             ):
                 result = case.update()
             self.assertTrue(result["complete"], result)
             self.assertEqual(len(revisions), len(set(revisions)))
             self.assertGreater(len(revisions), 1)
-            self.assertEqual(initialize.call_count, 1)
+            accept.assert_called_once_with(case.store)
+
+    def test_pricing_first_lends_store_acceptance_only_to_its_own_operation_and_store(self):
+        with fixture() as case:
+            operation = lineage_context.accept_context(case.store)
+            pricing = operation.pricing()
+            other = case.directory / "other"
+            with patch.object(storage, "check_store", side_effect=AssertionError("accepted store reopened")):
+                accepted = operation.accept_store()
+                self.assertEqual(accepted.root, case.store / "end_of_day/lineage")
+                with self.assertRaisesRegex(storage.LineageError, "another store"):
+                    storage.accept_store(other, pricing=pricing)
+                with self.assertRaisesRegex(DownloadError, "another store"):
+                    pricing_context.accept_context(other, accepted_store=accepted)
+            (case.store / "store.manifest.json").write_text("{}")
+            with self.assertRaisesRegex(storage.LineageError, "standalone pricing store"):
+                lineage_context.accept_context(case.store).accept_store()
+
+    def test_lineage_first_rejects_a_linked_store_manifest_before_lending_acceptance(self):
+        with fixture() as case:
+            manifest = case.store / "store.manifest.json"
+            target = manifest.rename(case.directory / "linked.json")
+            manifest.symlink_to(target)
+            with (
+                patch.object(storage, "read_document", side_effect=AssertionError("followed symlink")),
+                self.assertRaisesRegex(DownloadError, "symlink"),
+            ):
+                lineage_context.accept_context(case.store).accept_store()
 
     def test_concurrent_index_publication_rejects_discovery_without_receipt_reads(self):
         with fixture() as case:

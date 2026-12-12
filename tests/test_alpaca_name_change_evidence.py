@@ -110,10 +110,12 @@ def bounded_entry_same_symbol_handoff(
     return evidence
 
 
-def early_successor_bridge_evidence(*, same_uuid=True, same_cusip=True):
+def early_successor_bridge_evidence(*, same_uuid=True, same_cusip=True, old="OLD", new="NEW"):
     evidence = rename(
         same_uuid=same_uuid,
         same_cusip=same_cusip,
+        old=old,
+        new=new,
         when="2024-01-09",
     )
     asset_id = "old-id" if same_uuid else "new-id"
@@ -149,20 +151,52 @@ def early_successor_bridge_evidence(*, same_uuid=True, same_cusip=True):
     return evidence
 
 
-def processing_date_successor_seam_case():
-    evidence = early_successor_bridge_evidence()
+def processing_date_successor_seam_case(old="OLD", new="NEW"):
+    evidence = early_successor_bridge_evidence(old=old, new=new)
     current = evidence["identities"][0]
-    current.update(symbol="NEW", lookup_symbols=["NEW"])
-    retired = dict(current, id="retired-lookup-id", symbol="OLD", status="inactive", tradable=False)
+    current.update(symbol=new, lookup_symbols=[new])
+    retired = dict(current, id="retired-lookup-id", symbol=old, status="inactive", tradable=False)
     evidence["asset_lookups"].extend(
         dict(evidence["asset_lookups"][0], lookup_kind="symbol", lookup=label, asset=asset)
-        for label, asset in (("OLD", retired), ("NEW", current))
+        for label, asset in ((old, retired), (new, current))
     )
-    evidence["queried_symbols"] = ["NEW", "OLD"]
+    evidence["query"]["input_symbol"] = new
+    evidence["queried_symbols"] = [new, old]
     complete = bars(
         ("2024-01-02", "2024-01-03", "2024-01-04", "2024-01-05", "2024-01-08", "2024-01-09", "2024-01-10")
     )
-    return evidence, {"OLD": complete[:3], "NEW": complete}
+    return evidence, {old: complete[:3], new: complete}
+
+
+def historical_rename_case(old="OLD", new="NEW"):
+    evidence, histories = processing_date_successor_seam_case(old, new)
+    evidence["identities"][0].update(exchange="OTC", tradable=False)
+    retired = evidence["asset_lookups"][1]["asset"]
+    retired.update(lookup_cusips=["earlier-cusip"], lookup_symbols=[old])
+    evidence["asset_lookups"].append(dict(evidence["asset_lookups"][0], lookup="earlier-cusip", asset=retired))
+    evidence["symbol_occupancy_evidence"].append(
+        occupancy(
+            old,
+            "earlier-cusip",
+            retired["id"],
+            action_type="cash_dividend",
+            action_id="earlier",
+            process_date="2024-01-03",
+            role="symbol",
+        )
+    )
+    evidence["corporate_actions"].append(
+        {
+            "action_type": "cash_dividend",
+            "id": "earlier",
+            "symbol": old,
+            "cusip": "earlier-cusip",
+            "process_date": "2024-01-03",
+            "ex_date": "2024-01-02",
+            "rate": 0.12,
+        }
+    )
+    return evidence, histories
 
 
 def main_component_arrival_case():
@@ -2591,6 +2625,144 @@ class NameChangeEvidenceTests(unittest.TestCase):
             self.assertEqual(
                 {("old-id",)}, {tuple(item["security_identity"]["member_alpaca_asset_ids"]) for item in segments}
             )
+
+    def test_historical_successor_uses_traded_dates_across_current_listing_changes(self):
+        frozen = load_policy("resources/alpaca_security_correlation_v110_legacy_policy.yaml")
+        for old, new, status in (("PRIOR", "AFTER", "active"), ("WEST", "EAST", "inactive")):
+            evidence, histories = historical_rename_case(old, new)
+            evidence["identities"][0]["status"] = status
+            peers = dict.fromkeys(histories, evidence)
+            inputs = inputs_for(histories)
+            control = correlate(Path("."), inputs, peers, policy=frozen)
+            self.assertEqual([2], [s["row_count"] for s in raw_segments(control[new], "uncorrelated")])
+            with (
+                self.subTest(new=new),
+                patch.object(Path, "open", side_effect=AssertionError("storage or research read")),
+                patch("socket.socket.connect", side_effect=AssertionError("provider call")),
+                patch.object(
+                    name_change, "_earlier_retired_dividends", wraps=name_change._earlier_retired_dividends
+                ) as assess,
+            ):
+                current = correlate(Path("."), inputs, peers, policy=PRODUCTION_POLICY)
+            assess.assert_called_once()
+            self.assertEqual(control[old]["correlated"], current[old]["correlated"])
+            self.assertEqual(control[old]["uncorrelated"], current[old]["uncorrelated"])
+            self.assertEqual([], current[new]["uncorrelated"]["segments"])
+            segments = current[new]["correlated"]["segments"]
+            observed = [
+                s for s in segments if s["correlation_method"] == name_change.HISTORICAL_SUCCESSOR_METHOD
+            ]
+            self.assertCountEqual(ADJUSTMENTS, [s["adjustment"] for s in observed])
+            for segment in observed:
+                self.assertEqual(new, segment["historical_symbol"])
+                self.assertEqual("2024-01-05", segment["first_session_date"])
+                self.assertEqual("2024-01-08", segment["last_session_date"])
+                self.assertEqual("2024-01-09", segment["ticker_ownership_interval"]["end_date_exclusive"])
+                self.assertEqual(["old-id"], segment["security_identity"]["member_alpaca_asset_ids"])
+                self.assertIn("observed_trading_dates_only", segment["warnings"])
+                self.assertIn("effective_rename_date_unknown", segment["warnings"])
+            self.assertEqual("2024-01-09", evidence["corporate_actions"][0]["process_date"])
+            self.assertNotIn("effective_date", evidence["corporate_actions"][0])
+
+    def test_historical_successor_does_not_require_todays_listing_or_absence_of_earlier_activity(self):
+        for case in ("inactive", "changed venue", "earlier dividend only"):
+            with self.subTest(case=case):
+                if case == "earlier dividend only":
+                    evidence, histories = historical_rename_case()
+                    evidence["identities"][0].update(exchange="NASDAQ", tradable=True)
+                else:
+                    evidence, histories = processing_date_successor_seam_case()
+                    if case == "inactive":
+                        evidence["identities"][0].update(status="inactive", tradable=False)
+                    else:
+                        evidence["identities"][0]["exchange"] = "NYSE"
+                report = run(evidence, histories)["NEW"]
+                self.assertEqual([], raw_segments(report, "uncorrelated"))
+                self.assertEqual(
+                    name_change.HISTORICAL_SUCCESSOR_METHOD, raw_segments(report)[1]["correlation_method"]
+                )
+
+    def test_historical_successor_rejects_injected_dates_before_inference(self):
+        evidence, histories = historical_rename_case()
+        evidence["research_certificates"] = [{"effective_date": "2024-01-05"}]
+        with (
+            patch.object(name_change, "assess_name_change_history", side_effect=AssertionError("inference")),
+            patch.object(Path, "open", side_effect=AssertionError("research read")),
+            self.assertRaisesRegex(ValueError, "injection"),
+        ):
+            run(evidence, histories)
+
+    def test_historical_successor_keeps_unbounded_or_conflicting_claims_unassigned(self):
+        for case in (
+            "ex_date",
+            "record_date",
+            "payable_date",
+            "process_date",
+            "effective_date",
+            "missing dividend",
+            "wrong symbol",
+            "untraded rate",
+            "undated",
+            "mixed evidence",
+            "successor competitor",
+            "conflicting lookup",
+            "active predecessor",
+            "intervening split",
+            "missing view session",
+        ):
+            with self.subTest(case=case):
+                evidence, histories = historical_rename_case()
+                dividend = evidence["corporate_actions"][-1]
+                owner = evidence["symbol_occupancy_evidence"][-1]
+                views = None
+                if case.endswith("_date"):
+                    dividend[case] = "2024-01-04" if case == "ex_date" else "2024-01-08"
+                elif case == "missing dividend":
+                    evidence["corporate_actions"].pop()
+                elif case == "wrong symbol":
+                    dividend["symbol"] = "OTHER"
+                elif case == "untraded rate":
+                    dividend["rate"] = 0
+                elif case == "undated":
+                    owner["evidence"] = []
+                elif case == "mixed evidence":
+                    owner["evidence"].append(
+                        dict(owner["evidence"][0], action_type="name_change", action_id="rival")
+                    )
+                elif case == "successor competitor":
+                    evidence["symbol_occupancy_evidence"].append(
+                        occupancy(
+                            "NEW",
+                            "other",
+                            "other-id",
+                            action_type="cash_dividend",
+                            action_id="rival",
+                            process_date="2024-01-05",
+                            role="symbol",
+                        )
+                    )
+                elif case == "conflicting lookup":
+                    evidence["asset_lookups"][2]["asset"] = dict(evidence["identities"][0], id="other-id")
+                elif case == "active predecessor":
+                    evidence["asset_lookups"][1]["asset"].update(status="active", tradable=True)
+                elif case == "intervening split":
+                    evidence["corporate_actions"].append(
+                        {
+                            "action_type": "forward_split",
+                            "id": "split",
+                            "symbol": "NEW",
+                            "effective_date": "2024-01-05",
+                        }
+                    )
+                elif case == "missing view session":
+                    views = {"NEW": {"dividend": histories["NEW"][:-1]}}
+                report = run(evidence, histories, view_histories=views)["NEW"]
+                self.assertTrue(
+                    any(
+                        s["first_session_date"] <= "2024-01-05" <= s["last_session_date"]
+                        for s in raw_segments(report, "uncorrelated")
+                    )
+                )
 
     def test_processing_date_seam_preserves_explicit_dates_and_unresolved_competition(self):
         for case in (

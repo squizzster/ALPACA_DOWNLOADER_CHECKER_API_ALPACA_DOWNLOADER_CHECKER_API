@@ -26,6 +26,165 @@ from libs.alpaca_pricing_download.http import BarsClient
 
 
 class RetainedBatchTests(unittest.TestCase):
+    def test_inactive_route_survives_advances_but_new_provider_results_control(self):
+        from test_alpaca_comparison_routes import inactive_receipt
+
+        from libs.alpaca_lineage_build import comparison_routes
+        from libs.alpaca_lineage_build import storage as lineage
+        from libs.alpaca_pricing_download.contract import digest, json_bytes
+
+        # The provider stops mapping the first session after the first cutoff.
+        # The original mapping remains live. A later change must still be seen.
+        symbol = "FUTURE"
+        root = self.store / "end_of_day/pricing" / symbol
+        download_pricing(self.store, symbol, "2026-10-15", client=FakeClient(self.old))
+        rows = [*self.old]
+        for mode, target, new_day in (
+            ("missing", "2026-10-17", "2026-10-16"),
+            ("missing", "2026-10-20", "2026-10-19"),
+            ("changed_owner", "2026-10-21", "2026-10-20"),
+            ("different", "2026-10-21", "2026-10-20"),
+            ("current", "2026-10-21", "2026-10-20"),
+        ):
+            source = storage.load_source(root, symbol)
+            generation = digest(json_bytes(source))
+            receipt = inactive_receipt(symbol, generation)
+            receipt["pricing_request"].update(source["latest_request"])
+            if mode == "changed_owner":
+                receipt["identity_memberships"][0]["security_id"] = "other"
+                receipt["identity_intervals"][0]["security_id"] = "other"
+            revision = f"receipt-{target}-{mode}"
+            index = {"symbols": {symbol: {"sha256": revision, "source_sha256": generation}}}
+            fresh = [*rows, bar(new_day)]
+            self.live[symbol] = dict.fromkeys(ADJUSTMENTS, fresh)
+            mappings = []
+
+            def page(params):
+                if params["start"][:10] != "2016-01-04":
+                    return self.page(params)
+                self.assertEqual(params["adjustment"], "all")
+                mappings.append(params["asof"])
+                if mode == "current":
+                    return self.page(params)
+                if params["asof"] != "2026-10-15":
+                    return {"bars": {}}
+                first = {**rows[0], "v": 23456} if mode == "different" else rows[0]
+                return {"bars": {symbol: [first]}}
+
+            with (
+                patch.object(self.client, "_get", side_effect=page),
+                patch.object(lineage, "read_receipt", return_value=receipt) as read,
+            ):
+                result = acquire.acquire_selected(
+                    self.store,
+                    [symbol],
+                    target,
+                    client=self.client,
+                    select_append_work=True,
+                    missing_route=comparison_routes.route_selector(None, index),
+                    lineage_generations={symbol: revision},
+                )
+            fallback = "2026-10-20" if mode == "changed_owner" else "2026-10-15"
+            self.assertEqual(mappings, [target] if mode == "current" else [target, fallback])
+            self.assertEqual(read.call_count, int(mode != "current"))
+            failed = mode in {"different", "changed_owner"}
+            self.assertEqual(result["failed"], int(failed), result)
+            if failed:
+                reason = "route-aware correction" if mode == "different" else "did not supply"
+                self.assertIn(reason, result["results"][0]["outcome"]["error"])
+                self.assertEqual(storage.load_source(root, symbol), source)
+            else:
+                rows = fresh
+                published = storage.load_source(root, symbol)
+                self.assertEqual(published["latest_request"]["asof"], target)
+                self.assertEqual("comparison_mappings" in published, mode == "missing")
+        self.assertEqual(len(read_pricing_views(self.store, symbol)["raw"]), len(rows))
+
+    def test_inactive_dependency_retries_only_omitted_dates_at_accepted_mapping(self):
+        from test_alpaca_comparison_routes import inactive_receipt
+        from test_alpaca_durable_maintenance import ProcessInterrupted
+
+        from libs.alpaca_lineage_build import comparison_routes
+        from libs.alpaca_lineage_build import storage as lineage
+        from libs.alpaca_pricing_download import download
+        from libs.alpaca_pricing_download.context import accept_context
+        from libs.alpaca_pricing_download.contract import digest, json_bytes
+
+        for symbol, outcome in (("AAA", "match"), ("BBB", "missing"), ("CCC", "difference")):
+            root = self.store / "end_of_day/pricing" / symbol
+            generation = digest(json_bytes(storage.load_source(root, symbol)))
+            value = inactive_receipt(symbol, generation)
+            index = {"symbols": {symbol: {"sha256": "selected", "source_sha256": generation}}}
+            context = accept_context(self.store)
+            calls = set()
+
+            def page(params):
+                day, asof = params["start"][:10], params["asof"]
+                key = day, asof, params["adjustment"]
+                self.assertEqual(params["symbols"], symbol)
+                self.assertNotIn(key, calls)
+                calls.add(key)
+                if day != "2016-01-04":
+                    return self.page(params)
+                self.assertEqual(params["end"][:10], "2016-01-05")
+                if asof == "2026-10-17" or outcome == "missing":
+                    return {"bars": {}}
+                first = self.old[0] if outcome == "match" else {**self.old[0], "v": 50003}
+                return {"bars": {symbol: [first]}}
+
+            def advance():
+                return acquire.acquire_selected(
+                    self.store,
+                    [symbol],
+                    "2026-10-17",
+                    client=self.client,
+                    context=context,
+                    select_append_work=True,
+                    missing_route=comparison_routes.route_selector(None, index),
+                    lineage_generations={symbol: "selected"},
+                )
+
+            with (
+                self.subTest(outcome=outcome),
+                patch.object(self.client, "_get", side_effect=page),
+                patch.object(lineage, "read_receipt", return_value=value) as read,
+            ):
+                if outcome == "match":
+                    with (
+                        patch.object(download, "publish_acquired", side_effect=ProcessInterrupted),
+                        self.assertRaises(ProcessInterrupted),
+                    ):
+                        advance()
+                    with (
+                        patch.object(acquire, "read_validator", side_effect=AssertionError("validator reread")),
+                        patch.object(
+                            refresh, "compare_history", side_effect=AssertionError("comparison replayed")
+                        ),
+                    ):
+                        result = advance()
+                    self.assertEqual(result["failed"], 0, result)
+                    self.assertEqual(len(read_pricing_views(self.store, symbol)["raw"]), 3)
+                else:
+                    before = snapshot(self.store)
+                    result = advance()
+                    self.assertEqual(result["failed"], 1)
+                    self.assertIn(
+                        "did not supply" if outcome == "missing" else "route-aware correction",
+                        result["results"][0]["outcome"]["error"],
+                    )
+                    self.assertEqual(snapshot(self.store), before)
+                read.assert_called_once()
+                self.assertEqual(
+                    calls,
+                    {
+                        ("2026-10-15", "2026-10-17", "raw"),
+                        ("2026-10-15", "2026-10-17", "all"),
+                        ("2016-01-04", "2026-10-17", "all"),
+                        ("2026-10-14", "2026-10-17", "all"),
+                        ("2016-01-04", "2026-10-15", "all"),
+                    },
+                )
+
     def test_dependency_selection_separates_mapped_group_peers_and_reuses_each_positive_suffix(self):
         self.check_mapped_suffix(dependency=True)
 
