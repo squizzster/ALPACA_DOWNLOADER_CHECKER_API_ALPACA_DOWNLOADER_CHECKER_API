@@ -87,7 +87,8 @@ def _same_witness(previous, receipt, pid, interval, day, legacy, *, require_abse
     return before == after
 
 
-def require_rebuilt_timing(previous, receipt, source, intervals):
+def pricing_change_from(previous, receipt, source):
+    """Earliest potential change under the selected generation and mapping."""
     generation = previous["source_sha256"]
     change_from = None
     if receipt["source_sha256"] != generation:
@@ -103,6 +104,11 @@ def require_rebuilt_timing(previous, receipt, source, intervals):
                 ),
                 change_from,
             )
+    return change_from
+
+
+def require_rebuilt_timing(previous, receipt, source, intervals):
+    change_from = pricing_change_from(previous, receipt, source)
     legacy = {}
     for pid, item in intervals.items():
         for day in (item["witness_start"], item["first"], item["witness_end"]):

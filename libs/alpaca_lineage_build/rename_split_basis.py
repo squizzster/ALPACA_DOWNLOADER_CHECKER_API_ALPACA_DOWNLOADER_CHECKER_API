@@ -1,5 +1,6 @@
 """Lend selected native share terms and published ticker occupancy to a dated correction."""
 
+from libs.alpaca_pricing_download.contract import ADJUSTMENTS
 from libs.alpaca_pricing_download.dated_rename import UnsupportedInterval
 from libs.alpaca_security_lineage.inference_evidence import provider_actions, reject_assertions
 
@@ -19,7 +20,48 @@ def selected_actions(evidence, labels, first, last=None):
     return result
 
 
-def inputs(snapshot, security, cut, ranges):
+def _switches(snapshot, pid, ranges, cut):
+    """Select existing numerical choices, independently of the displayed ticker."""
+    starts = sorted(r["first_session"] for r in ranges)
+    if not starts or cut <= starts[0] or len(starts) != len(set(starts)):
+        raise UnsupportedInterval("a source switch needs unambiguous predecessor coverage")
+    runs = {mode: [] for mode in ADJUSTMENTS}
+    for name, items in snapshot._assignments.items():
+        for mode, _, s in items:
+            state = s.get("observation_selection")
+            if (
+                s["security_identity"]["security_id"] != pid
+                or state == "superseded"
+                or s["from"] > cut
+                or s["to"] < starts[0]
+            ):
+                continue
+            if state not in (None, "selected"):
+                raise UnsupportedInterval("unresolved numerical source in the selected prefix")
+            runs[mode].append((max(s["from"], starts[0]), min(s["to"], cut), name))
+    routes = set()
+    for segments in runs.values():
+        route = []
+        end = ""
+        for first, last, name in sorted(segments):
+            if first <= end:
+                raise UnsupportedInterval("competing numerical sources at the switch")
+            if not route or name != route[-1][1]:
+                route.append((first, name))
+            end = last
+        if not route or route[0][0] != starts[0] or end != cut:
+            raise UnsupportedInterval("incomplete price source coverage")
+        routes.add(tuple(route))
+    if len(routes) != 1:
+        raise UnsupportedInterval("price switch lacks a single contributor in all eight views")
+    route = routes.pop()
+    switches = {day: [old, new] for (_, old), (day, new) in zip(route, route[1:])}
+    if cut not in switches:
+        raise UnsupportedInterval("the requested session does not change numerical source")
+    return switches
+
+
+def inputs(snapshot, security, cut, ranges, *, continuity=False):
     labels = {r["ticker"] for r in ranges}
     opening = security.first_session.isoformat()
     actions = {}
@@ -39,12 +81,19 @@ def inputs(snapshot, security, cut, ranges):
             if any(
                 r["ticker"] in names
                 and r["first_session"] <= segment["to"][:10]
-                and segment["from"][:10] <= min(cut, r["last_session"])
+                and segment["from"][:10] <= (r["last_session"] if continuity else min(cut, r["last_session"]))
                 for r in ranges
             ):
                 raise UnsupportedInterval("another selected raw history claims the same dated ticker")
-    views = snapshot.dated_acquisition_inputs(security.public_id, security.first_session, cut, ranges)
-    return {"views": views, "ranges": ranges, "actions": list(actions.values())}
+    selected = {"ranges": ranges, "actions": list(actions.values())}
+    options = {}
+    if continuity:
+        selected["switches"] = _switches(snapshot, security.public_id, ranges, cut)
+        options["same_label"] = all(r["first_session"] != cut for r in ranges)
+    selected["views"] = snapshot.dated_acquisition_inputs(
+        security.public_id, security.first_session, cut, ranges, **options
+    )
+    return selected
 
 
 def relevant_actions(evidence, interval):
@@ -72,7 +121,7 @@ def relevant_actions(evidence, interval):
 def valid_scope(interval):
     from datetime import date
 
-    if interval.get("repair_kind") != "rename_split_basis":
+    if interval.get("repair_kind") not in ("rename_split_basis", "split_continuity"):
         return "basis_action_scope" not in interval
     scope = interval["basis_action_scope"]
     symbols = scope["symbols"]

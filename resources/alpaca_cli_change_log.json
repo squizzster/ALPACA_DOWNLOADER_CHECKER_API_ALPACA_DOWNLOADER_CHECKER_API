@@ -305,5 +305,10 @@
     "modifications": [
       "Let focused lineage updates acknowledge applicable completed dependency selections directly from the published group."
     ]
+  },
+  {
+    "modifications": [
+      "Expose offline pricing repair-split-continuity for explicitly selected public IDs and price-source changes."
+    ]
   }
 ]

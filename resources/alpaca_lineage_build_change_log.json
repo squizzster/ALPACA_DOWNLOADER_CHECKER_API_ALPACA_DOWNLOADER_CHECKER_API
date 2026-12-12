@@ -873,5 +873,10 @@
     "modifications": [
       "Allow a distinct pre-split mapping for an omitted observation even at unchanged coverage or with an active successor. Keep prior rolling dates limited to inactive assets and never repeat the current mapping."
     ]
+  },
+  {
+    "modifications": [
+      "Bind selected share-basis corrections to dated numerical contributors and native actions. Preserve compatible closed numerical intervals across full group materialization and lend next-session terms for duplicate split assessment."
+    ]
   }
 ]

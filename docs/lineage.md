@@ -370,6 +370,26 @@ precision. Earlier views must isolate split adjustments and support earlier spli
 unresolved share conversion or a split at rename are unsupported. Preserve successor share basis, historical labels
 and raw observations. Changed supporting terms or overlapping ownership invalidate selection.
 
+`alpaca-cli-eod pricing repair-split-continuity --public-id ID --session YYYY-MM-DD` uses the published
+contributors and retained provider actions without HTTP requests. Select the first session on the new price
+source. For a chain, select the last break so that one publication covers the earlier switches. The displayed
+ticker may stay the same when a mapped source takes over on a recorded ticker arrival. All eight views must
+agree on the source changes. A recorded handover and later split terms must explain the successor's traded
+prices, VWAP and volume. An already continuous split-adjusted opening can indicate a genuine intraday move.
+In that case the producer declines the correction.
+
+The producer derives each earlier split view from raw prices at original precision, including intervening
+splits. It preserves raw observations, trading labels and zero activity. It can remove a prior ticker's cash
+discount only when a different CUSIP received the later dividends, the rename preserved the original CUSIP,
+no occupied range has a competing dividend and all cash views establish the same discount throughout the
+unsplit prefix. Other independent adjustments require a separate mapping assessment.
+
+Closed intervals can survive a full group rebuild when pricing ancestry, assignment handoffs and relevant
+actions preserve the selected contributions. An excluded peer may change without invalidating that interval.
+Changed contributing prices, owners, labels, group membership or supporting terms invalidate the affected
+selection. Repeating a published selection returns its existing result. A new export consumes the published
+interval. Existing Parquet files remain unchanged.
+
 `alpaca-cli-eod pricing review-split-basis --public-id ID --session YYYY-MM-DD` assesses a reported split against
 native terms, eight boundary views, nearby traded daily opens and literal regular-session closing/opening trades. If
 a material reported share change conflicts and other views lack independent economic terms, serving starts complete
@@ -421,7 +441,9 @@ simultaneous genuine split retains documented units and requires matching pre-re
 zero-activity bars may carry the last traded value in corrected units if closes, VWAP, provider endpoints and the
 full bar sequence support it. `pricing repair-duplicate-split` tests whether two reported factors explain one
 observed unit change. Remove a supported extra application only on the affected prefix. Preserve independently
-witnessed cash adjustments and the actual trading-date transition.
+witnessed cash adjustments and the actual trading-date transition. A retained split for the next exchange
+session can already affect adjusted prices. Include it only when the issue links to the preceding split and
+the observed post-event prices and volume uniquely establish the extended basis.
 
 `pricing repair-conversion-timing` selects the first session where a reported split changed adjusted basis. A later
 same-ticker conversion must identify destination CUSIP, agree on the ratio and coincide with a traded change in

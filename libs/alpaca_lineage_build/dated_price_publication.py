@@ -63,7 +63,7 @@ def _action_binding_applies(previous, receipt, interval):
         return relevant_actions(previous["evidence"], interval) == relevant_actions(
             receipt["evidence"], interval
         )
-    if interval.get("repair_kind") == "rename_split_basis":
+    if interval.get("repair_kind") in ("rename_split_basis", "split_continuity"):
         from .rename_split_basis import relevant_actions
 
         return relevant_actions(previous["evidence"], interval) == relevant_actions(
@@ -110,22 +110,113 @@ def continue_closed(previous, receipt, first_changed):
         receipt[FIELD] = retained
 
 
+def _retained_contributions(receipt, pid, first, last, changed_from, unchanged):
+    """Project only the dated contributor runs in completed assignment handoffs."""
+    from libs.alpaca_pricing_download.contract import ADJUSTMENTS
+
+    from .split_timing import _partition
+
+    anchor = receipt.get("anchor_month")
+    if not anchor:
+        return None
+    result = {mode: [] for mode in ADJUSTMENTS}
+    for kind, overlaps in (
+        ("completed_years", first[:4] < anchor[:4]),
+        ("current_year", first[:7] < anchor and last[:4] >= anchor[:4]),
+        ("current_month", first[:7] <= anchor <= last[:7]),
+    ):
+        if not overlaps or kind in unchanged:
+            continue
+        if kind not in receipt["boundaries"]:
+            return None
+        handoff = receipt.get("assignment_handoffs", {}).get(kind, {})
+        choices = handoff.get("observation_choices")
+        if choices is None:
+            # Legacy ownership can establish non-contribution, but cannot
+            # name the selected source and labels within a contributing run.
+            ownership = handoff.get("ownership", {})
+            if ownership.keys() != result.keys() or any(
+                run["owner"][0] == pid for view in ownership.values() for run in view["ownership"]
+            ):
+                return None
+            continue
+        parts = []
+        for part in choices["partitions"]:
+            runs = []
+            for run in part["runs"]:
+                if (
+                    run["owner"] != pid
+                    or run["state"] == "superseded"
+                    or run["to"] < first
+                    or last < run["from"]
+                    or _partition(receipt, run["from"]) != kind
+                ):
+                    continue
+                end = min(last, run["to"])
+                if (
+                    run["state"] not in (None, "selected")
+                    or not run["tickers"]
+                    or (changed_from is not None and changed_from <= end)
+                ):
+                    return None
+                runs.append((max(first, run["from"]), end, tuple(run["tickers"])))
+            parts.append(runs)
+        for mode, slot in choices["views"].items():
+            result[mode].extend(parts[slot])
+    return result
+
+
+def _preserved_intervals(previous, receipt, source, intervals, same_assignments):
+    """A full group evaluation can still have a closed, untouched price prefix."""
+    from .split_timing import pricing_change_from
+
+    changed_from = pricing_change_from(previous, receipt, source)
+    stable = set()
+    if not same_assignments and previous.get("anchor_month") == receipt.get("anchor_month"):
+        for kind, link in previous["boundaries"].items():
+            if link == receipt["boundaries"].get(kind):
+                stable.add(kind)
+    for pid, item in intervals.items():
+        first = item.get("witness_start", item["first"])
+        if item.get("repair_kind") == "carried_rename":
+            # An interior carry can also depend on three earlier trades.
+            # Legacy descriptors lack their start, so require a stable prefix.
+            first = "0001-01-01"
+        last = item.get("basis_action_scope", {}).get("through", item["witness_end"])
+        unchanged_price = changed_from is None or changed_from > last
+        if same_assignments and unchanged_price:
+            yield pid, item
+            continue
+        unchanged = stable if unchanged_price else ()
+        after = _retained_contributions(receipt, pid, first, last, changed_from, unchanged)
+        if after is not None and (
+            same_assignments
+            or after == _retained_contributions(previous, pid, first, last, changed_from, unchanged)
+        ):
+            yield pid, item
+
+
 def retain(previous, receipt, *, continued=False, full_materialization=False, source=None, rebuild_timing=None):
     """Numerical selections cannot be introduced by copying or editing metadata."""
     old = (previous or {}).get(FIELD, {})
     candidate = receipt.get(FIELD, {})
     if not (old or candidate):
         return
-    same = (
-        previous is not None
-        and previous["source_sha256"] == receipt["source_sha256"]
-        and previous["boundaries"] == receipt["boundaries"]
-    )
+    same_assignments = previous is not None and previous["boundaries"] == receipt["boundaries"]
+    same = same_assignments and previous["source_sha256"] == receipt["source_sha256"]
     retained = old if same else candidate if continued else {}
     if any(interval != old.get(pid) for pid, interval in retained.items()):
         raise LineageError("changed dated price selection requires its owning publication")
     required = {}
     replacements = set()
+    if old and not same and not continued and (full_materialization or source is not None):
+        closed = {
+            pid: item
+            for pid, item in old.items()
+            if item.get("repair_kind") not in ("split_timing", "retired_unit")
+        }
+        if closed:
+            retained = dict(_preserved_intervals(previous, receipt, source, closed, same_assignments))
     if full_materialization:
         from .retired_unit import require_rebuilt_pricing
         from .split_timing import require_rebuilt_timing
@@ -197,6 +288,7 @@ def _valid_descriptor(interval, pid):
                     "carried_rename",
                     "same_label_basis",
                     "rename_split_basis",
+                    "split_continuity",
                     "former_label_basis",
                 )
             )

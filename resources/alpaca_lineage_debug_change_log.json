@@ -157,5 +157,10 @@
     "modifications": [
       "Retain applicable completed reports across the same-cutoff pricing route change under their original runtime bindings."
     ]
+  },
+  {
+    "modifications": [
+      "Keep applicable completed lineage reports under their original bindings across the dated split-basis change."
+    ]
   }
 ]

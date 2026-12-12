@@ -3,7 +3,10 @@
 from datetime import date, timedelta
 from decimal import Decimal
 
-from libs.common.us_equity_market_session_calendar import expected_market_session_coverage
+from libs.common.us_equity_market_session_calendar import (
+    expected_market_session_coverage,
+    next_market_session_after,
+)
 
 from .carried_rename import _traded
 from .dated_rename import UnsupportedInterval, _fields
@@ -11,22 +14,24 @@ from .rename_split_basis import _SPLITS, _factor, scaled
 from .shifted_split import _PAIRS, _PRICES, _quantum, _rounded, _scoped_rows, session_window
 
 
-def plan(actions, symbol, first, through, review):
+def plan(actions, symbol, first, through, review, *, following=None):
     """Select native factor events and the exact bar requests needed by this assessment."""
     splits = sorted(
         (a for a in actions if a.get("symbol") == symbol and a.get("action_type") in _SPLITS),
         key=lambda a: a.get("ex_date") or "",
     )
+    future = [a for a in splits if (a.get("ex_date") or "") > through]
+    splits = [a for a in splits if (a.get("ex_date") or "") <= through]
     terms = [(a.get("ex_date"), str(_factor(a))) for a in splits]
     if len(set(day for day, _ in terms)) != len(terms):
         raise UnsupportedInterval("competing split records share an effective date")
     pairs = []
-    for earlier, later in zip(splits, splits[1:]):
-        left, right = earlier["ex_date"], later["ex_date"]
+    for index, (earlier, later) in enumerate(zip(splits, splits[1:])):
+        (left, factor), (right, other) = terms[index], terms[index + 1]
         if (
             review not in (left, right)
             or earlier["action_type"] != later["action_type"]
-            or _factor(earlier) != _factor(later)
+            or Decimal(factor) != Decimal(other)
         ):
             continue
         if left not in (session_window(right)[0], session_window(session_window(right)[0])[0]):
@@ -38,7 +43,7 @@ def plan(actions, symbol, first, through, review):
             continue
         if any(a.get("new_symbol") not in (None, "", symbol) for a in (earlier, later)):
             continue
-        pairs.append((left, right, str(_factor(earlier))))
+        pairs.append((left, right, factor))
     if len(pairs) != 1:
         raise UnsupportedInterval("no unique close pair of repeated split terms applies")
     left, right, factor = pairs[0]
@@ -59,7 +64,7 @@ def plan(actions, symbol, first, through, review):
                 raise UnsupportedInterval("cash distribution lacks usable provider terms")
             cash[day] = cash.get(day, Decimal(0)) + rate
     payments = [[day, session_window(day)[0], str(rate)] for day, rate in sorted(cash.items()) if first < day]
-    return dict(
+    info = dict(
         symbol=symbol,
         first=first,
         through=through,
@@ -71,6 +76,16 @@ def plan(actions, symbol, first, through, review):
         witness_last=witness_last,
         review=review,
     )
+    if len(future) == 1:
+        event = future[0]
+        if (
+            event["ex_date"] == (following or next_market_session_after(through))
+            and event.get("new_symbol") in (None, "", symbol)
+            and event.get("old_cusip")
+            and event["old_cusip"] == splits[-1].get("new_cusip")
+        ):
+            info["next_split"] = [event["ex_date"], str(_factor(event))]
+    return info
 
 
 def _removed(raw, plan):
@@ -139,6 +154,7 @@ def assess(inputs):
         events.append((day, 1 - Decimal(rate) / prior, True))
     events.sort(reverse=True)
     cash = share = Decimal(1)
+    through = info["through"]
     cursor = 0
     factor = Decimal(info["factor"])
     bundles = {mode: {} for mode in rows}
@@ -152,11 +168,24 @@ def assess(inputs):
                 share *= value
             cursor += 1
         r = raw[day]
-        new_share = share / factor if day < cut else share
         native_split = scaled(r, share)
         native = rows["split"][index]
+        observed = _fields(native)
+        matches = _fields(native_split) == observed
+        if day == last and "next_split" in info:
+            # Only the post-pair tape can establish that a retained next-day
+            # term already applies. Carry the chosen scale through the prefix.
+            future, rate = info["next_split"]
+            extended = share * Decimal(rate)
+            candidate = scaled(r, extended)
+            applied = _fields(candidate) == observed
+            if applied == matches:
+                raise UnsupportedInterval("post-event prices do not establish the adjustment horizon")
+            if applied:
+                through, share, native_split, matches = future, extended, candidate, True
+        new_share = share / factor if day < cut else share
         corrected = scaled(r, new_share) if day < cut else native_split
-        if _fields(native_split) != _fields(native):
+        if not matches:
             for k in _PRICES[:-1]:
                 if Decimal(native_split[k]) == Decimal(native[k]):
                     continue
@@ -217,7 +246,7 @@ def assess(inputs):
         repair_kind="duplicate_split",
         duplicate_scope={
             "symbol": symbol,
-            "through": info["through"],
+            "through": through,
             "review": info["review"],
             "pair": info["pair"],
         },

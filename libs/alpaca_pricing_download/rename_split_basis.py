@@ -144,13 +144,10 @@ def _split_terms(actions, ranges, plan):
     return old, early_terms, future
 
 
-def _plan(inputs, cut, previous):
-    views = {mode: previous(mode) for mode in ("raw", "all", "split")}
-    plan = _scope(views, inputs["ranges"], cut, False)
-    prior, held = plan["earlier"][-1], views["raw"]
-    if any(min(Decimal(held[d]["volume"]), Decimal(held[d]["trade_count"])) <= 0 for d in (prior, cut)):
-        raise UnsupportedInterval("the proposed split-basis join lacks a trade on each side")
-    old, terms, future = _split_terms(inputs["actions"], inputs["ranges"], plan)
+def successor_basis(future, witnesses, previous):
+    held, split = previous("raw"), previous("split")
+    if any(d not in split or split[d]["tickers"] != held[d]["tickers"] for d in witnesses):
+        raise UnsupportedInterval("successor split witnesses lack matching dated labels")
     # The accepted successor fixes the target horizon. Select the earliest
     # observed cumulative split terms that reproduce its prices and share
     # units. Later events cannot extend that established horizon.
@@ -160,18 +157,29 @@ def _plan(inputs, cut, previous):
         if alternatives:
             raise UnsupportedInterval("competing provider split terms on one date")
         factor *= _factor(leg)
-        if factor != 1 and all(_matches(scaled(held[d], factor), views["split"][d]) for d in plan["witnesses"]):
+        if factor != 1 and all(_matches(scaled(held[d], factor), split[d]) for d in witnesses):
             break
     else:
         raise UnsupportedInterval("successor observations do not establish a provider share basis")
-    for d in plan["witnesses"]:
+    for d in witnesses:
         for mode in ADJUSTMENTS:
             if mode in {"raw", "split"}:
                 continue
-            anchor = views["split"][d] if mode in _SPLIT else held[d]
+            anchor = split[d] if mode in _SPLIT else held[d]
             witness = previous(mode).get(d)
             if witness is None or witness["tickers"] != held[d]["tickers"] or not _matches(witness, anchor):
                 raise UnsupportedInterval("successor has a distinct non-split adjustment")
+    return through, factor
+
+
+def _plan(inputs, cut, previous):
+    views = {mode: previous(mode) for mode in ("raw", "all", "split")}
+    plan = _scope(views, inputs["ranges"], cut, False)
+    prior, held = plan["earlier"][-1], views["raw"]
+    if any(min(Decimal(held[d]["volume"]), Decimal(held[d]["trade_count"])) <= 0 for d in (prior, cut)):
+        raise UnsupportedInterval("the proposed split-basis join lacks a trade on each side")
+    old, terms, future = _split_terms(inputs["actions"], inputs["ranges"], plan)
+    through, factor = successor_basis(future, plan["witnesses"], previous)
     spans = [
         [r["ticker"], r["first_session"], through if r["first_session"] == cut else r["last_session"]]
         for r in inputs["ranges"]
@@ -214,7 +222,7 @@ def _mapping_basis(plan, previous, observe, mapped):
             raise UnsupportedInterval("literal predecessor does not corroborate the contested trade")
 
 
-def _prices(plan, previous):
+def _prices(plan, previous, *, displaced_cash=False):
     from libs.alpaca_serving_catalogue.policy import _bar_reasons
 
     factor = Decimal(plan["factor"])
@@ -233,6 +241,11 @@ def _prices(plan, previous):
             raise UnsupportedInterval("derived share-adjusted bar is outside the supported price bounds")
         bundles["raw"][d] = raw
         for mode, rows in others.items():
+            if displaced_cash and (mode == "all" or "dividend" in mode):
+                # These views have already been resolved as one later
+                # occupant's cash factor on an otherwise unadjusted route.
+                bundles[mode][d] = corrected if mode in _SPLIT else raw
+                continue
             held = rows.get(d)
             expected = existing if mode in _SPLIT else raw
             if held is None or held["tickers"] != raw["tickers"] or not _matches(held, expected):

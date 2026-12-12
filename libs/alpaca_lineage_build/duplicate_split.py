@@ -5,6 +5,7 @@ from datetime import date
 from libs.alpaca_pricing_download.dated_rename import UnsupportedInterval
 from libs.alpaca_pricing_download.duplicate_split import plan
 from libs.alpaca_pricing_download.shifted_split import session_window
+from libs.common.us_equity_market_session_calendar import next_market_session_after
 
 from .dated_price_publication import action_window
 from .metadata import action_symbols
@@ -22,14 +23,20 @@ def inputs(snapshot, security, review, ranges):
         raise UnsupportedInterval("a cross-label prefix needs a separate share-basis acquisition")
     item = ranges[0]
     first, through, symbol = item["first_session"], item["last_session"], item["ticker"]
+    # Provider bars can already be on the next session's share basis. Lend
+    # only retained terms. The price producer decides whether they apply.
+    horizon = next_market_session_after(through) or through
     observed = {}
     for receipt in snapshot._selected_receipts.values():
-        for action in _actions(receipt["evidence"], symbol, first, through):
+        for action in _actions(receipt["evidence"], symbol, first, horizon):
+            day = action.get("ex_date") or action.get("effective_date") or action.get("process_date")
+            if day > through and action.get("action_type") not in ("forward_split", "reverse_split"):
+                continue
             key = action.get("id")
             if not key or key in observed and observed[key] != action:
                 raise UnsupportedInterval("conflicting provider corporate-action observations")
             observed[key] = action
-    info = plan(list(observed.values()), symbol, first, through, review)
+    info = plan(list(observed.values()), symbol, first, through, review, following=horizon)
     cache = {}
     views = snapshot.bounded_acquisition_views(security.public_id, first, info["witness_last"], cache=cache)
     closes = {}

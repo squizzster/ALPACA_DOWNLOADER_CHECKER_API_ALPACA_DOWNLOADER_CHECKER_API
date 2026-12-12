@@ -25,7 +25,7 @@ from libs.common.work_scope import UnexpectedStoreWork
 
 from .registry_commit import commit_registry
 
-VERSION = 59
+VERSION = 60
 REPOSITORY = Path(__file__).resolve().parents[2]
 # CLI defaults live here; acquisition consumes the parsed store and worker count.
 DEFAULT_STORE = REPOSITORY / "data_pricing"
@@ -84,6 +84,11 @@ _PRICING_REPAIRS = {
         "rename_split_basis",
         "assess and publish an action-derived split basis across a dated rename",
         "first session under the successor ticker",
+    ),
+    "repair-split-continuity": (
+        "split_continuity",
+        "apply a witnessed split basis across selected price sources without downloading history",
+        "first session on the successor source, selecting the latest break for a chain",
     ),
     "repair-split-timing": (
         "split_timing",
@@ -876,7 +881,14 @@ def dispatch(args):
             pricing = (
                 None
                 if kind
-                in ("split_timing", "split_carry", "duplicate_split", "conversion_timing", "retired_unit")
+                in (
+                    "split_timing",
+                    "split_carry",
+                    "duplicate_split",
+                    "conversion_timing",
+                    "retired_unit",
+                    "split_continuity",
+                )
                 else clients()[0]
             )
             kwargs = {"repair_kind": kind} if kind else {}

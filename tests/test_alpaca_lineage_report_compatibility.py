@@ -26,6 +26,13 @@ def historical_bindings():
     producer = "accepted_same_security_containing_component_v1"
     return [
         {
+            "debug": 31,
+            "policy_lab": 30,
+            "correlation_runtime": 118,
+            "lineage_runtime": 148,
+            "membership_refinement": producer,
+        },
+        {
             "debug": 29,
             "policy_lab": 29,
             "correlation_runtime": 116,

@@ -190,3 +190,40 @@ class DuplicateSplitTests(TestCase):
         incoming["evidence"]["corporate_actions"][2]["rate"] = "0.9"
         lineage.retain(old, incoming)
         self.assertNotIn(lineage.FIELD, incoming)
+
+    def test_next_session_term_needs_both_a_linked_issue_and_matching_price_and_volume(self):
+        actions, inputs = fixture(first_real=True, cash=False)
+        following = dict(
+            id="following",
+            action_type="reverse_split",
+            symbol="EXAMPLE",
+            ex_date="2026-03-24",
+            old_rate=2,
+            new_rate=1,
+            old_cusip="223456789",
+            new_cusip="323456789",
+        )
+        actions.append(following)
+        group = SimpleNamespace(
+            _selected_receipts={"EXAMPLE": {"evidence": {"corporate_actions": actions}}},
+            bounded_acquisition_views=Mock(return_value=inputs["views"]),
+        )
+        ranges = [dict(ticker="EXAMPLE", first_session=DATES[0], last_session=DATES[-1])]
+        chosen = selection.inputs(group, SimpleNamespace(public_id="public"), DATES[2], ranges)
+        group.bounded_acquisition_views.assert_called_once()
+        self.assertEqual(assess(chosen)[1]["duplicate_scope"]["through"], DATES[-1])
+        for mode, view in chosen["views"].items():
+            if mode == "all" or "split" in mode:
+                for row, scale in zip(view["bars"], (32, 8, 2, 2), strict=True):
+                    row.update({k: str(Decimal(row[k]) * 2) for k in PRICES}, volume=str(101 // scale))
+        result, desc = assess(chosen)
+        self.assertEqual(desc["duplicate_scope"]["through"], following["ex_date"])
+        self.assertEqual(result["all"][DATES[0]]["close"], "16")
+        self.assertEqual(result["split"][DATES[0]]["volume"], "12")
+        for change in ({"old_cusip": "different"}, {"ex_date": "2026-03-25"}, {"new_symbol": "LATER"}):
+            other = plan([*actions[:-1], {**following, **change}], "EXAMPLE", DATES[0], DATES[-1], DATES[2])
+            with self.assertRaises(UnsupportedInterval):
+                assess({**chosen, "plan": other})
+        chosen["views"]["split"]["bars"][-1].update(volume="80")
+        with self.assertRaisesRegex(UnsupportedInterval, "horizon"):
+            assess(chosen)

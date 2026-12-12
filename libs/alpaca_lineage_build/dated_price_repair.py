@@ -78,10 +78,12 @@ def _select(store, public_id, cut, client, data, *, repair_kind=None, carry_wind
                 from .duplicate_split import inputs as duplicate_inputs
 
                 return duplicate_inputs(snapshot, security, cut, ranges)
-            if repair_kind in ("rename_split_basis", "former_label_basis"):
+            if repair_kind in ("rename_split_basis", "former_label_basis", "split_continuity"):
                 from .rename_split_basis import inputs as basis_inputs
 
-                return basis_inputs(snapshot, security, cut, ranges)
+                return basis_inputs(
+                    snapshot, security, cut, ranges, continuity=repair_kind == "split_continuity"
+                )
             carried = repair_kind == "carried_rename"
             scope = {}
             if carried:
@@ -158,6 +160,7 @@ def repair_many(store, public_ids, sessions, client, *, repair_kind=None, carry_
         "duplicate_split",
         "carried_rename",
         "rename_split_basis",
+        "split_continuity",
         "former_label_basis",
         "same_label_basis",
     ):

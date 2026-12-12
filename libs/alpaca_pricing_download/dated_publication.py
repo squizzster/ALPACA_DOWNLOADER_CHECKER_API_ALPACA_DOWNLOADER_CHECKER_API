@@ -128,6 +128,7 @@ def acquire_selected(store, binding, load_inputs, client, *, completed_only=Fals
 
         if binding.get("repair_kind") in (
             "split_timing",
+            "split_continuity",
             "split_carry",
             "duplicate_split",
             "conversion_timing",
@@ -259,7 +260,11 @@ def _assess_split_timing(binding, load_inputs, get, put):
         if inputs is None:
             inputs = load_inputs()
             put("split_inputs", inputs)
-        if binding["repair_kind"] == "retired_unit":
+        if binding["repair_kind"] == "split_continuity":
+            from .split_continuity import assess
+
+            result = assess(inputs, binding["cut"])
+        elif binding["repair_kind"] == "retired_unit":
             from .retired_unit import assess
 
             result = assess(inputs)

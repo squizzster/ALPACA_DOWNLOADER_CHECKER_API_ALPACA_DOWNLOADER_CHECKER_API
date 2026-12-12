@@ -424,5 +424,10 @@
     "modifications": [
       "Lend the locked suffix selection and its source generation to an interrupted group consumer."
     ]
+  },
+  {
+    "modifications": [
+      "Construct a single witnessed split basis across selected price sources from raw precision and provider terms. Resolve the next-session adjustment horizon for repeated splits from the retained post-event witness."
+    ]
   }
 ]
