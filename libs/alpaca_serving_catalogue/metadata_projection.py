@@ -29,15 +29,22 @@ def initialize(connection):
     )
 
 
-def install(connection, key, group, facts):
-    """Commit attribution with the selected group, including a completed empty result."""
-    row = (
+def publication_row(key, group, facts):
+    return (
         key,
         VERSION,
         group["decision_generation"],
         storage.encoded(group["references"]["lineage"]),
         storage.encoded(facts),
     )
+
+
+def install(connection, key, group, facts):
+    install_row(connection, publication_row(key, group, facts))
+
+
+def install_row(connection, row):
+    """Commit attribution with the selected group, including a completed empty result."""
     sql = "INSERT OR REPLACE INTO metadata_evidence VALUES(?,?,?,?,?)"
     try:
         connection.execute(sql, row)

@@ -76,6 +76,11 @@ def produce_histories_native(handoff, *, progress=None):
             histories["storage_symbols"] = scope.symbols
             histories["workflow_revision"] = mutations.get("revision", prepared["workflow_revision"])
             histories["summary_token"] = summary["token"]
+            # The coupled producer has finished. Break the context -> evidence
+            # -> policy -> context cycle before serving borrows the live rows.
+            evidence = prepared["evidence"]
+            if evidence is not None and evidence.work_policy is prepared["policy"]:
+                evidence.work_policy = None
             return Histories(op, histories, serving_context(context), export_recovery(store, lambda item: item))
 
 

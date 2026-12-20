@@ -16,14 +16,14 @@ from .reuse import extend_ticker_ranges, select_prefixes
 _VACANT_TICKER_BRIDGE_REASON = "certified_vacant_ticker_bridge_non_observation"
 _PRE_ENTRY_CARRY_FORWARD_REASON = "certified_pre_entry_carry_forward_non_observation"
 _TRUSTED_NON_OBSERVATION_REASONS = frozenset((_VACANT_TICKER_BRIDGE_REASON, _PRE_ENTRY_CARRY_FORWARD_REASON))
+_ROUNDED_VOLUME_VIEWS = frozenset(("split", "split,dividend", "split,spin-off", "all"))
+_NUMERIC_FIELDS = ("open", "high", "low", "close", "volume", "trade_count", "vwap")
 
 
-def _bar_reasons(bar, adjustment):
+def _bar_reasons(bar, adjustments):
+    """Union of eligibility failures for the views selecting this exact bar."""
     # Completed pricing publications already guarantee exact, finite numbers.
-    values = {
-        name: Decimal(bar[name]) for name in ("open", "high", "low", "close", "volume", "trade_count", "vwap")
-    }
-    o, h, lo, c, volume, count, vwap = (values[n] for n in values)
+    o, h, lo, c, volume, count, vwap = (Decimal(bar[name]) for name in _NUMERIC_FIELDS)
     reasons = set()
     instant = timestamp(bar["timestamp"]).astimezone(NEW_YORK)
     if (instant.hour, instant.minute, instant.second, instant.microsecond) != (0, 0, 0, 0):
@@ -34,15 +34,29 @@ def _bar_reasons(bar, adjustment):
     if not lo <= o <= h or not lo <= c <= h or (not zero and not lo <= vwap <= h):
         reasons.add("price_bounds")
     # Adjusted volumes may be fractional or round to zero. Never cast through float.
-    if volume < 0 or (
-        not zero and volume == 0 and adjustment not in {"split", "split,dividend", "split,spin-off", "all"}
-    ):
+    if volume < 0:
         reasons.add("volume_domain")
+    elif not zero and volume == 0:
+        # Pricing producers can also request a single view. A split-only
+        # exception must never excuse an unadjusted alias of the same row.
+        if isinstance(adjustments, str):
+            adjustments = (adjustments,)
+        if not _ROUNDED_VOLUME_VIEWS.issuperset(adjustments):
+            reasons.add("volume_domain")
     if count != count.to_integral_value() or count < 0 or (not zero and count == 0):
         reasons.add("trade_count_domain")
     if volume == count == vwap == 0 and not zero:
         reasons.add("zero_activity_shape")
     return reasons
+
+
+def _physical_views(views):
+    """Group only live aliases from this identity's selected assembly."""
+    shared = {}
+    for adjustment, view in views.items():
+        bars = view["bars"]
+        shared.setdefault(id(bars), (bars, []))[1].append(adjustment)
+    return shared.values()
 
 
 def _segments(group, public_id):
@@ -723,7 +737,13 @@ def adopt_validated_available_ranges(group, previous, records=None):
 
 @traced("serving_evaluation")
 def evaluate(
-    group, previous=(), *, rebuild_projection=False, supported_gap_suffix=True, preserve_gap_ranges=True
+    group,
+    previous=(),
+    *,
+    rebuild_projection=False,
+    supported_gap_suffix=True,
+    preserve_gap_ranges=True,
+    attempt=None,
 ):
     from alpaca_end_of_day.standalone import HistoryPrefixChanged, UnservableHistoryError
 
@@ -735,7 +755,7 @@ def evaluate(
 
     decisions, securities = [], []
     previous = tuple(previous)
-    binding = preparation.scope(group, previous, rebuild_projection)
+    binding = attempt if attempt is not None else preparation.scope(group, previous, rebuild_projection)
     prepared = preparation.selected(binding)
     if prepared is None:
         inputs, offsets = group.serving_inputs()
@@ -878,23 +898,24 @@ def evaluate(
         )
         if not sessions and prior is None:
             reasons.add("empty_history")
-        for adjustment, view in views.items():
-            if [b["session"] for b in view["bars"]] != sessions:
+        physical = _physical_views(views)
+        for bars, adjustments in physical:
+            if bars is not raw and [b["session"] for b in bars] != sessions:
                 price_reasons.add("incompatible_sessions")
-                if final_session and [b["session"] for b in view["bars"] if b["session"] < final_session] != [
+                if final_session and [b["session"] for b in bars if b["session"] < final_session] != [
                     day for day in sessions if day < final_session
                 ]:
                     before_last_reasons.add("incompatible_sessions")
-            for bar in view["bars"]:
+            for bar in bars:
                 if interval and interval["first"] <= bar["session"] < interval["cut"]:
                     continue  # The dated acquisition already checked each value for this view.
                 if bar["session"] in equal_source_dates.get(public_id, ()):
                     continue
-                bar_reasons = _bar_reasons(bar, adjustment)
+                bar_reasons = _bar_reasons(bar, adjustments)
                 price_reasons.update(bar_reasons)
                 if final_session and bar["session"] < final_session:
                     before_last_reasons.update(bar_reasons)
-                work["checked_bars"] += 1
+                work["checked_bars"] += len(adjustments)
         reasons.update(price_reasons)
         missing = set(prior["missing_sessions"] if prior else ())
         gap_bars = list(prior["gap_bars"] if prior else ())
@@ -1125,8 +1146,8 @@ def evaluate(
         # Preserve every label selected by any advertised view. Public resolution
         # and flat exports must not silently prefer raw's label under ambiguity.
         dated_labels = {day: set() for day in sessions}
-        for view in views.values():
-            for bar in view["bars"]:
+        for bars, _ in physical:
+            for bar in bars:
                 if bar["session"] in dated_labels:
                     dated_labels[bar["session"]].update(bar["tickers"])
         dated_bars = [{"session": day, "tickers": sorted(labels)} for day, labels in dated_labels.items()]

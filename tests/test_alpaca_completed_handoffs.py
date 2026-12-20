@@ -426,6 +426,41 @@ class ExpandedPricingTests(unittest.TestCase):
 
 
 class CompletedResponsesTests(unittest.TestCase):
+    def test_completed_plan_shares_exact_fields_without_sharing_responses(self):
+        from decimal import Decimal
+
+        need = {
+            "kind": "bars",
+            "why": "test",
+            "symbols": ["AAA", "BBB"],
+            "adjustments": ["all"],
+            "asof": "2026-10-17",
+            "ranges": [{"start": "2026-10-01", "end_exclusive": "2026-10-17"}],
+        }
+        plan = build_plan({"steps": [{"needs": [need]}]})
+
+        def page(_):
+            return {
+                "bars": {
+                    "AAA": [bar("2026-10-02", "11.00")],
+                    "BBB": [{**bar("2026-10-02", "11.0"), "h": Decimal("11.00")}],
+                }
+            }
+
+        first = http.execute_bar_plan(plan, page)
+        left, right = (first[0, 0, 0, name, "all"] for name in need["symbols"])
+        self.assertIsNot(left.rows, right.rows)
+        self.assertEqual((left.rows[0][1], right.rows[0][1]), ("11.00", "11.0"))
+        for column in (0, 2, 5):
+            self.assertIs(left.rows[0][column], right.rows[0][column])
+        self.assertIs(left.rows[0][1], left.rows[0][7])
+        with self.assertRaises(DownloadError):
+            left.select("BBB", "all", left.start, left.end, left.asof)
+        with patch("libs.alpaca_pricing_download.contract._RESPONSE_TEXT_LIMIT", 8):
+            second = http.execute_bar_plan(plan, page)
+        self.assertEqual(first, second)
+        self.assertIsNot(left.rows[0][2], second[0, 0, 0, "AAA", "all"].rows[0][2])
+
     def test_contained_action_intervals_reuse_only_successful_same_operation_responses(self):
         provider = Provider(actions=[event("A", "old", process_date="2016-02-01"), event("A", "new")])
         client = EvidenceClient(provider.client)

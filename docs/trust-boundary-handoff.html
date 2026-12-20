@@ -540,6 +540,28 @@ The held data accounts for the approximately 222 MiB total peak RSS in that shap
 without held rows is approximately 57 MiB. This measures native transfer, not validation or numerical
 processing of the synthetic held rows, full production memory or live throughput. These mechanisms
 do not close F09, F15, F58 or F64 or establish the live runtime target.</p>
+<p>The <a href="technical-contracts.md#publication-and-maintenance">serving publication contract</a>
+distinguishes working histories, completed assessments and committed decisions.
+The <a href="../tests/test_alpaca_pipeline_runner.py">native runner regressions</a> check that spent producer
+objects leave scope and both references to a completed component's pricing rows are released.
+The <a href="../tests/test_alpaca_completed_handoffs.py">response regressions</a> cover exact decimal
+text, independent response scopes and bounded sharing at normalization.
+The <a href="../tests/test_alpaca_append_partition_handoff.py">partition regressions</a> verify exact
+field text, physical aliases and selected append lookups without scanning other inputs after creation or
+stage restoration. The <a href="../tests/test_alpaca_serving_incremental.py">append</a> and
+<a href="../tests/test_alpaca_recapitalization_pipeline.py">earlier extension</a> regressions require one
+numerical check per identical selection with all applicable views represented.
+The <a href="../tests/test_alpaca_serving_retirement.py">serving lifetime regressions</a> exercise a
+split group, a peer commit after rollback, interrupted metadata projection and acknowledgement, and a
+changed pricing generation. They check separate prefix coverage, dated labels, volume exceptions and public
+mutability. They forbid repeated assessment, history assembly, selected decision reads and serialization of
+validated rows on applicable retries. They also reject repeated policy selection and unnecessary proof
+reads for new groups and changed prices. The
+<a href="../tests/test_alpaca_serving_catalogue.py">catalogue regressions</a> exclude proof lookups for
+an incompatible policy. The <a href="../tests/test_alpaca_certificate_migration.py">header migration regressions</a>
+require the exact unchanged-lineage proof and forbid reading it again after commit.
+Pending inputs still contribute to peak memory before serving.
+These synthetic checks leave F15 partial and production memory and runtime acceptance unverified.</p>
 <p>Serving completion reports outstanding export-input invalidations by pricing and lineage owner,
 using one compact aggregate over current published component members at its completion boundary.
 An empty scheduling queue cannot establish that separate publication-applicability fact. Applicable

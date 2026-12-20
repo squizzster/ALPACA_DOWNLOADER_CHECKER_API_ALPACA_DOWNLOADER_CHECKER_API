@@ -152,7 +152,7 @@ def controls(store, *, incomplete=False, recover=False, old_policy=False, symbol
 
 def read_groups(store, keys, *, generation):
     """Read only selected decision bodies from an already accepted catalogue."""
-    from libs.alpaca_lineage_build.recovery_handoffs import recall
+    from libs.alpaca_lineage_build.recovery_handoffs import recall, remember
 
     keys = set(keys)
     carried = {
@@ -173,7 +173,7 @@ def read_groups(store, keys, *, generation):
                 row = connection.execute("SELECT body FROM groups WHERE group_key=?", (key,)).fetchone()
                 if row is None:
                     raise CatalogueError("selected serving group unavailable")
-                groups[key] = json.loads(row[0])
+                groups[key] = remember(store, "serving_group", (generation, key), json.loads(row[0]))
             return groups
     except (sqlite3.Error, ValueError, TypeError, KeyError) as error:
         raise CatalogueError("cannot read selected serving decisions") from error
@@ -462,6 +462,40 @@ def assert_group(store, key, token):
         raise CatalogueError("selected serving publication unavailable") from error
 
 
+def _publication(store, group):
+    """Hold the producer's exact SQLite rows and selection across a failed transaction."""
+    from .preparation import for_publication
+
+    attempt = for_publication(store, group)
+    if attempt is not None and attempt.selection is not None:
+        return attempt.validated, attempt.selection
+    validated = attempt.validated if attempt is not None else None
+    if validated is None:
+        validated = validate_group(group)
+        if attempt is not None:
+            attempt.validated = validated
+    selection = {
+        **{name: group[name] for name in ("locator", "policy", "references", "decision_generation")},
+        "online_identities": len(group["securities"]),
+        "ineligible_identities": sum(not d["eligible"] for d in group["decisions"]),
+        "late_bar_repairs": _late_bar_projection((group,)),
+    }
+    if any(
+        d.get("publication_start_after_missing_session") or d.get("available_ranges_version")
+        for d in group["decisions"]
+    ):
+        selection["partial_gap"] = True
+    from .offline import projection as offline_projection
+
+    offline = offline_projection(group)
+    if offline is not None:
+        selection["offline_ownership"] = offline
+    serialized = encoded(selection)
+    if attempt is not None:
+        attempt.selection = serialized
+    return validated, serialized
+
+
 @traced("serving_publish")
 def commit(store, previous, groups, *, held_lineage=None):
     """Replace complete old contributions atomically. No public ID collision merges."""
@@ -471,8 +505,7 @@ def commit(store, previous, groups, *, held_lineage=None):
     # or authenticate the already accepted lineage/pricing inputs again here.
     from . import metadata_projection
 
-    for group in groups:
-        validate_group(group)
+    publications = [_publication(store, group) for group in groups]
     with (
         span("serving_catalogue_transaction"),
         closing(connect_sqlite(path(store), timeout=WRITE_TIMEOUT_SECONDS)) as connection,
@@ -493,41 +526,20 @@ def commit(store, previous, groups, *, held_lineage=None):
 
             export_inputs.retire(connection, key)
         try:
-            for group in groups:
+            for group, (validated, selection) in zip(groups, publications, strict=True):
                 key = group["locator"]
-                selection = {
-                    **{name: group[name] for name in ("locator", "policy", "references", "decision_generation")},
-                    "online_identities": len(group["securities"]),
-                    "ineligible_identities": sum(not d["eligible"] for d in group["decisions"]),
-                    "late_bar_repairs": _late_bar_projection((group,)),
-                }
-                if any(
-                    d.get("publication_start_after_missing_session") or d.get("available_ranges_version")
-                    for d in group["decisions"]
-                ):
-                    selection["partial_gap"] = True
-                from .offline import projection as offline_projection
-
-                offline = offline_projection(group)
-                if offline is not None:
-                    selection["offline_ownership"] = offline
                 connection.execute(
                     "INSERT INTO groups VALUES(?, ?, ?, ?)",
-                    (
-                        key,
-                        group["decision_generation"],
-                        encoded(selection),
-                        encoded({k: v for k, v in group.items() if k != "metadata_evidence"}),
-                    ),
+                    (key, group["decision_generation"], selection, validated.body),
                 )
-                if "metadata_evidence" in group:
-                    metadata_projection.install(connection, key, group, group["metadata_evidence"])
+                if validated.metadata is not None:
+                    metadata_projection.install_row(connection, validated.metadata)
                 connection.executemany(
                     "INSERT INTO members VALUES(?, ?)", [(name, key) for name in group["references"]["lineage"]]
                 )
                 connection.executemany(
                     "INSERT INTO securities VALUES(?, ?, ?)",
-                    [(record["public_id"], key, encoded(record)) for record in group["securities"]],
+                    validated.securities,
                 )
                 connection.executemany(
                     "INSERT INTO identities VALUES(?, ?)",
@@ -619,6 +631,8 @@ def _validate_public_record(record):
 
 def validate_group(group):
     """Validate only new producer projections, never selected upstream payloads."""
+    from . import metadata_projection
+    from .preparation import ValidatedGroup
     from .reuse import validate_history_validation
 
     try:
@@ -661,7 +675,16 @@ def validate_group(group):
         from .offline import validate as validate_offline
 
         validate_offline(group)
-        encoded(group)
+        # Strict JSON encoding is the final producer check. Validate the
+        # actual stored projections before opening the transaction.
+        key = group["locator"]
+        return ValidatedGroup(
+            body=encoded({k: v for k, v in group.items() if k != "metadata_evidence"}),
+            securities=tuple((row["public_id"], key, encoded(row)) for row in group["securities"]),
+            metadata=metadata_projection.publication_row(key, group, group["metadata_evidence"])
+            if "metadata_evidence" in group
+            else None,
+        )
     except (KeyError, TypeError, ValueError) as error:
         raise CatalogueError(f"invalid new serving decision: {error}") from error
 

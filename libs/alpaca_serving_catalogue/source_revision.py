@@ -106,12 +106,12 @@ def finish_revision(group, public_id, prefix, work):
         for day in required
     }
     reasons, before = set(), set()
-    frames, checked = {}, {}
     if set(observations) != set(labels):
         raise ValueError("source revision observations do not cover its selected sessions")
     for day, views in observations.items():
         if set(views) != set(ADJUSTMENTS):
             raise ValueError("source revision lacks a complete selected bundle")
+        frames, selected = {}, {}
         for adjustment, value in views.items():
             if "bar" in value:
                 bar = value["bar"]
@@ -121,12 +121,12 @@ def finish_revision(group, public_id, prefix, work):
                 if key not in frames:
                     frames[key] = {**dict(zip(COLUMNS, row)), "session": day, "tickers": labels[day]}
                 bar = frames[key]
-            key = id(bar), adjustment in {"split", "split,dividend", "split,spin-off", "all"}
-            if key not in checked:
-                checked[key] = _bar_reasons(bar, adjustment)
-            reasons.update(checked[key])
+            selected.setdefault(id(bar), (bar, []))[1].append(adjustment)
+        for bar, adjustments in selected.values():
+            checked = _bar_reasons(bar, adjustments)
+            reasons.update(checked)
             if day < record["last_session"]:
-                before.update(checked[key])
-            work["checked_bars"] += 1
+                before.update(checked)
+            work["checked_bars"] += len(adjustments)
     updated = {**record, "price_reasons": sorted(reasons), "before_last_price_reasons": sorted(before)}
     return {**prefix, "record": updated}

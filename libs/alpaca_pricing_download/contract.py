@@ -13,7 +13,7 @@ from decimal import Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-RUNTIME_VERSION = 76
+RUNTIME_VERSION = 77
 VERSION = 32  # Persisted publication and completed-request contract, independent of runtime releases.
 # Version 32 adds the producer-owned all-view comparison tail. Sources may still select older
 # unchanged boundary receipts; accept those independently of the source version.
@@ -31,6 +31,7 @@ ADJUSTMENTS = (
 )
 COLUMNS = ("timestamp", "open", "high", "low", "close", "volume", "trade_count", "vwap")
 FIELDS = ("t", "o", "h", "l", "c", "v", "n", "vw")
+_RESPONSE_TEXT_LIMIT = 32_768
 HISTORY_START = "2016-01-01T00:00:00Z"
 NEW_YORK = ZoneInfo("America/New_York")
 Row = tuple[str, ...]
@@ -158,12 +159,18 @@ def csv_bytes(rows: tuple[Row, ...]) -> bytes:
     return output.getvalue().encode("utf-8")
 
 
-def decode_csv(data: bytes) -> tuple[Row, ...]:
+def decode_csv(data: bytes, *, strings=None) -> tuple[Row, ...]:
     try:
         reader = csv.reader(io.StringIO(gzip.decompress(data).decode("utf-8"), newline=""))
         if tuple(next(reader, ())) != COLUMNS:
             raise DownloadError("pricing payload has incorrect columns")
-        rows = tuple(tuple(row) for row in reader)
+        if strings is None:
+            rows = tuple(tuple(row) for row in reader)
+        else:
+            # Share exact field text while the CSV parser produces it. No
+            # conversion, normalization or second pass over completed rows.
+            share = strings.setdefault
+            rows = tuple(tuple(share(field, field) for field in row) for row in reader)
     except (OSError, EOFError, UnicodeError, csv.Error) as error:
         raise DownloadError("invalid compressed pricing payload") from error
     if any(len(row) != len(COLUMNS) for row in rows):
@@ -171,12 +178,15 @@ def decode_csv(data: bytes) -> tuple[Row, ...]:
     return rows
 
 
-def transform(bars: list[dict], start: datetime, end: datetime) -> tuple[Row, ...]:
+def transform(bars: list[dict], start: datetime, end: datetime, *, strings=None) -> tuple[Row, ...]:
     # Raw provider data becomes a completed exact-row handoff here. These checks
     # establish representation/order/scope, not identity or serving eligibility;
     # consumers must not replay them over already normalized/published rows.
     rows = []
     previous = None
+    if strings is None:
+        strings = {}
+    share = strings.setdefault
     for bar in bars:
         if not isinstance(bar, dict) or any(field not in bar for field in FIELDS):
             raise DownloadError("provider bar is missing required fields")
@@ -186,14 +196,19 @@ def transform(bars: list[dict], start: datetime, end: datetime) -> tuple[Row, ..
         if not start <= instant < end or (previous is not None and instant <= previous):
             raise DownloadError("provider rows are out of range, duplicated, or not ascending")
         previous = instant
-        values = [bar["t"]]
+        # Bound the temporary index even for high-cardinality prices. Clearing
+        # it never removes values from completed rows or changes their scope.
+        if len(strings) + len(FIELDS) > _RESPONSE_TEXT_LIMIT:
+            strings.clear()
+        values = [share(bar["t"], bar["t"])]
         for field in FIELDS[1:]:
             value = bar[field]
             if type(value) is not int and not isinstance(value, Decimal):
                 raise DownloadError(f"{field}: expected exact JSON integer/decimal, not {type(value).__name__}")
             if isinstance(value, Decimal) and not value.is_finite():
                 raise DownloadError(f"{field}: non-finite JSON number")
-            values.append(str(value))
+            text = str(value)
+            values.append(share(text, text))
         rows.append(tuple(values))
     return tuple(rows)
 

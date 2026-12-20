@@ -298,5 +298,11 @@
     "modifications": [
       "Check membership within the selected catalogue component and advance its held group bodies by generation. A component publication visits only the groups it replaces, regardless of the size of the lineage index or the operation's pricing and lineage caches."
     ]
+  },
+  {
+    "modifications": [
+      "Release assembled histories after evaluation and retire completed component inputs after acknowledgement. Preserve a pending decision, metadata and validated selection through an interrupted transaction under unchanged input and prior decision bindings.",
+      "Apply every selected adjustment's eligibility rules to shared physical bars with one numerical conversion. Read unchanged-lineage proofs only for applicable prior groups and keep the exact validated SQLite rows for publication and applicable retries."
+    ]
   }
 ]

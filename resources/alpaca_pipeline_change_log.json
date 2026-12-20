@@ -94,5 +94,11 @@
     "modifications": [
       "Transport successful per-session comparison mappings with their bound endpoint selection across stage interruptions."
     ]
+  },
+  {
+    "modifications": [
+      "End the spent evidence and work policy link at history completion and give the final serving stage ownership of its remaining inputs.",
+      "Install the operation's source index alongside the accepted recovery values without adding it to the stage document."
+    ]
   }
 ]

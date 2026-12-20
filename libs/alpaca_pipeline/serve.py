@@ -35,7 +35,7 @@ def serve_native(handoff, *, progress=None):
     except (KeyError, TypeError) as error:
         raise HandoffError("incomplete native histories") from error
     store = context.store
-    with stage_lock(store) as coordinated, universe_state.update_lock(store), operation(store):
+    with stage_lock(store) as coordinated, universe_state.update_lock(store), operation(store, serving=True):
         if not coordinated:
             assert_histories_current(store, histories, context)
         restore_recovery(store, handoff.recovery, lambda item: item)

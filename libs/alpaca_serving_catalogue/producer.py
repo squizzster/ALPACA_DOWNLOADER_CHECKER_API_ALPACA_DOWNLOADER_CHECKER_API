@@ -4,12 +4,13 @@ import sqlite3
 from contextlib import ExitStack
 from pathlib import Path
 
+from libs.alpaca_lineage_build import recovery_handoffs
 from libs.alpaca_lineage_build import storage as lineage
 from libs.common.debug_trace import span, traced
 from libs.common.store_lock import operation_lock
 from libs.common.work_scope import accept_expansion
 
-from . import export_inputs, gap_adoption, storage, work
+from . import export_inputs, gap_adoption, preparation, storage, work
 from .contract import CatalogueError, policy, validate_version
 from .policy import (
     adopt_validated_available_ranges,
@@ -56,8 +57,43 @@ def _components(entries, pending, controls):
         yield selected
 
 
-def _matches(group, entries):
-    return group["policy"] == policy() and all(
+def _assess(store, locks, reader, writer_view, symbol, references, previous, rebuild):
+    attempt = preparation.begin(store, references, previous, rebuild)
+    if attempt is not None and attempt.decision is not None:
+        if attempt.selectors is None:
+            raise CatalogueError("interrupted decision lacks pricing selectors; resume the serving owner")
+        return preparation.resume(locks, store, writer_view, attempt), False
+    group = locks.enter_context(
+        reader._open_group(
+            symbol,
+            expected=references,
+            include_unresolved=True,
+            shared_cache=True,
+            writer_view=writer_view,
+        )
+    )
+    if group.references != references:
+        raise CatalogueError("published input group differs from selected closure")
+    if attempt is not None:
+        # ExitStack unwinds this callback before releasing this group's locks.
+        locks.push(lambda kind, error, trace: attempt.on_failure(store, error))
+    evaluated = evaluate(
+        group,
+        previous,
+        **({"rebuild_projection": True} if rebuild else {}),
+        **({"attempt": attempt} if attempt is not None else {}),
+    )
+    if attempt is not None:
+        attempt.evaluated(evaluated)
+    evaluated["metadata_evidence"] = group.metadata_evidence(evaluated["securities"])
+    return evaluated, True
+
+
+def _matches(group, entries) -> bool | None:
+    """Return the lineage match, or None when policy precludes any reuse."""
+    if group["policy"] != policy():
+        return None
+    return all(
         (entries[name]["sha256"] if name in entries else None) == expected
         for name, expected in group["references"]["lineage"].items()
     )
@@ -409,7 +445,7 @@ def maintain(
                 key = controls["members"].get(symbol)
                 prior = controls["groups"].get(key)
                 if key not in matching_groups:
-                    matching_groups[key] = prior is not None and _matches(prior, entries)
+                    matching_groups[key] = _matches(prior, entries) if prior is not None else None
                 if matching_groups[key]:
                     acknowledged[symbol] = intentions[symbol]
             export_inputs.reconcile_lineage(store, acknowledged, controls["state"]["generation"])
@@ -488,7 +524,8 @@ def maintain(
                 with ExitStack() as locks:
                     retained = set()
                     targets = {s: pending[s] for s in component if s in pending}
-                    handoffs = work.read_handoffs(store, targets) if targets else ()
+                    candidates = {}
+                    proof_targets = {}
                     for key in sorted(previous):
                         prior = controls["groups"][key]
                         # This completed selector already proves the published
@@ -498,37 +535,47 @@ def maintain(
                         # a data change. A completed matching decision needs only
                         # acknowledgement, not evaluation or republication.
                         bound = not rebind_exports or export_bindings.get(key) == prior["decision_generation"]
+                        if not bound or key in reviews:
+                            continue
                         if key not in matching_groups:
                             matching_groups[key] = _matches(prior, entries)
-                        if matching_groups[key] and bound and key not in reviews:
+                        if matching_groups[key] is None:
+                            continue
+                        if matching_groups[key]:
                             retained.add(key)
                             covered.update(prior["references"]["lineage"])
                             result["reused_groups"] += 1
                             continue
-                        handoff = (
-                            next(
-                                (
-                                    proof
-                                    for proof in handoffs
-                                    if (
-                                        prior["policy"] == policy()
-                                        and prior["references"]["lineage"] == proof["lineage_before"]
-                                        and prior["references"]["pricing"] == proof["pricing"]
-                                        and (
-                                            "historical_listings" not in proof
-                                            or (proof["group_key"], proof["decision_generation"])
-                                            == (key, prior["decision_generation"])
-                                        )
-                                        and all(
-                                            (entries[name]["sha256"] if name in entries else None) == token
-                                            for name, token in proof["lineage_after"].items()
-                                        )
+                        # Only a lineage-only change can retarget a decision.
+                        # The selected index already names the pricing generations.
+                        refs = prior["references"]
+                        if targets and all(
+                            entries.get(name, {}).get("source_sha256") == generation
+                            for name, generation in refs["pricing"].items()
+                        ):
+                            candidates[key] = prior
+                            proof_targets.update((s, targets[s]) for s in refs["lineage"] if s in targets)
+                    handoffs = work.read_handoffs(store, proof_targets) if proof_targets else ()
+                    for key, prior in candidates.items():
+                        handoff = next(
+                            (
+                                proof
+                                for proof in handoffs
+                                if (
+                                    prior["references"]["lineage"] == proof["lineage_before"]
+                                    and prior["references"]["pricing"] == proof["pricing"]
+                                    and (
+                                        "historical_listings" not in proof
+                                        or (proof["group_key"], proof["decision_generation"])
+                                        == (key, prior["decision_generation"])
                                     )
-                                ),
-                                None,
-                            )
-                            if bound and key not in reviews
-                            else None
+                                    and all(
+                                        (entries[name]["sha256"] if name in entries else None) == token
+                                        for name, token in proof["lineage_after"].items()
+                                    )
+                                )
+                            ),
+                            None,
                         )
                         if handoff is not None:
                             controls["state"] = storage.retarget_decision(store, key, handoff, controls["state"])
@@ -583,25 +630,24 @@ def maintain(
                                 name: entries[name]["source_sha256"] for name in members if name in entries
                             },
                         }
-                        group = locks.enter_context(
-                            reader._open_group(
-                                symbol,
-                                expected=references,
-                                include_unresolved=True,
-                                shared_cache=True,
-                                writer_view=writer_view,
-                            )
-                        )
-                        if not set(group.references["lineage"]) <= component:
+                        if not references["lineage"].keys() <= component:
                             raise CatalogueError("published input group exceeds selected closure")
-                        evaluated = evaluate(
-                            group,
+                        evaluated, fresh = _assess(
+                            store,
+                            locks,
+                            reader,
+                            writer_view,
+                            symbol,
+                            references,
                             tuple(prior_groups.values()),
-                            **({"rebuild_projection": True} if rebuild else {}),
+                            rebuild,
                         )
-                        evaluated["metadata_evidence"] = group.metadata_evidence(evaluated["securities"])
-                        for counter, count in evaluated["validation_work"].items():
-                            result[counter] += count
+                        if fresh:
+                            for counter, count in evaluated["validation_work"].items():
+                                result[counter] += count
+                            result["evaluated_groups"] += 1
+                        else:
+                            result["reused_groups"] += 1
                         groups.append(evaluated)
                         if evaluated.get("offline_ownership"):
                             from .offline import projection as offline_projection
@@ -609,8 +655,7 @@ def maintain(
                             result["offline_reviews"].append(
                                 {"group": evaluated["locator"], **offline_projection(evaluated)}
                             )
-                        covered.update(group.references["lineage"])
-                        result["evaluated_groups"] += 1
+                        covered.update(evaluated["references"]["lineage"])
                     if component_entries - covered:
                         raise CatalogueError("selected catalogue component is incomplete")
                     if replaced or groups:
@@ -631,6 +676,7 @@ def maintain(
                     # matches these input references and skips every calculation.
                     if targets:
                         work.acknowledge(store, targets)
+                    recovery_handoffs.serving_finished(store, component, controls["state"]["generation"])
                 if progress:
                     progress("serving_catalogue", {"state": "completed", "symbols": sorted(component)})
             except (RuntimeError, OSError, ValueError) as error:

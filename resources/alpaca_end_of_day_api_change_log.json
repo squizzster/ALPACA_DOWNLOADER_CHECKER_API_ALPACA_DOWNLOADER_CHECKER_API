@@ -307,5 +307,10 @@
     "modifications": [
       "Expose unresolved physical absences separately from explained gaps, skip wholly missing requests without payload access, and publish metadata protocol 4 with optional unresolved missing-session dates."
     ]
+  },
+  {
+    "modifications": [
+      "Share identical selected rows and dated labels within private serving assembly, preserving per-view coverage and independently mutable public histories."
+    ]
   }
 ]

@@ -188,6 +188,64 @@ class RunnerTests(unittest.TestCase):
         self.assertFalse(any(f.directory.rglob("*.output.json")))
         self.probe(0)
 
+    def test_full_replacement_releases_prices_at_final_acknowledgement(self):
+        import weakref
+
+        from libs.alpaca_lineage_build import recovery_handoffs as recovery
+        from libs.alpaca_pipeline import runner
+        from libs.alpaca_serving_catalogue import work
+
+        f = self.f
+        f.live["AAA"] = [{**f.old[0], "v": 12345}, f.old[-1], bar("2026-10-19")]
+        history, serve, ack = runner.produce_histories_native, runner.serve_native, work.acknowledge
+        seen = {}
+
+        def produce(handoff, **kwargs):
+            seen["context"] = weakref.ref(handoff.prepared["context"])
+            seen["policy"] = weakref.ref(handoff.prepared["policy"])
+            return history(handoff, **kwargs)
+
+        def consume(handoff, **kwargs):
+            self.assertIsNone(seen["context"]())
+            self.assertIsNone(seen["policy"]())
+            values = handoff.recovery["values"]
+            seen["incoming"] = values
+            seen["rows"] = [
+                weakref.ref(value) for (kind, _), value in values.items() if kind == "pricing_partition"
+            ]
+            self.assertTrue(seen["rows"])
+            with (
+                patch(
+                    "alpaca_end_of_day.standalone.read_artifact", side_effect=AssertionError("history reopened")
+                ),
+                patch(
+                    "libs.alpaca_lineage_build.storage.selected_document",
+                    side_effect=AssertionError("receipt reopened"),
+                ),
+                patch.object(f.pricing, "_get", side_effect=AssertionError("provider called during serving")),
+            ):
+                return serve(handoff, **kwargs)
+
+        def acknowledge(store, targets):
+            state = recovery._selected.get()
+            self.assertEqual(set(targets), {"AAA"})
+            self.assertTrue(all(ref() is not None for ref in seen["rows"]))
+            self.assertNotIn("AAA", state.attempts, "the committed decision owns acknowledgement recovery")
+            seen["active"] = state.values
+            return ack(store, targets)
+
+        with (
+            patch.object(runner, "produce_histories_native", new=produce),
+            patch.object(runner, "serve_native", new=consume),
+            patch.object(work, "acknowledge", new=acknowledge),
+        ):
+            result = json.loads(self.run_pipeline())
+        self.assertTrue(result["complete"], result)
+        self.assertEqual(result["stages"]["serving_catalogue"]["checked_bars"], 16)
+        self.assertFalse(seen["active"])
+        self.assertFalse(seen["incoming"])
+        self.assertTrue(all(ref() is None for ref in seen["rows"]))
+
     def test_ordinary_update_routes_native_stages_without_a_codec_or_json_round_trip(self):
         from libs.alpaca_pipeline import runner
 

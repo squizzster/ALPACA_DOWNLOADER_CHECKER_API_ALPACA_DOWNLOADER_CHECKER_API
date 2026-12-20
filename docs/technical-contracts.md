@@ -304,12 +304,14 @@ or reconstruction of research. Missing required capabilities require owning reco
   equality metadata only for the current ID's fresh serving dates. No unused legacy donor-date capability is
   required for an approved prefix.
 
-Within the operation, serving retains completed input/prefix preparation, localized revision validation and
-assembled histories under exact receipt/pricing generations, prior serving decisions, policy and rebuild scope.
-Downstream retries consume completed stages. Changed bindings select owning work. Decoded immutable partitions
-are lent by store, source, boundary kind and generation. Under lock, select current source and consume matching
-held partitions before manifest/payload reads. Changed boundaries select their own assembly. Lost operation
-memory permits unfinished selected assembly and preserves durable equality decisions.
+Decoded immutable partitions are lent by store, source, boundary kind and generation. The CSV reader shares
+identical field strings within one selected partition as it decodes each physical file once. The temporary
+string table ends with that partition. The operation indexes partition keys by source as producers supply
+them or a stage installs them. Append visits only requested symbols. Under lock, select the current source
+and consume matching held partitions before manifest or payload reads. One locked history assembly resolves
+each partition handoff once for all views. Changed boundaries select their own assembly. Lost operation
+memory permits unfinished selected assembly and preserves durable equality decisions. See
+[serving publication](#publication-and-maintenance) for the lifetime of assembled histories.
 
 Serving composes complete disjoint donors under the new ID, including negative/partial capabilities, without
 rechecking old OHLC. A surviving complete sole-source numerical selection can retain its checkpoint through a
@@ -418,6 +420,10 @@ Historical audit is separate. Replacement notices include removed sessions.
 [`download_pricing` / `publish_acquired`](../libs/alpaca_pricing_download/download.py),
 [HTTP](../libs/alpaca_pricing_download/http.py),
 [completed responses](../libs/alpaca_pricing_download/responses.py)
+
+During response normalization the HTTP executor shares exact field strings through a temporary table
+of up to 32,768 entries per plan. Each response still owns its symbol, mapping, adjustment, range, row
+order and numerical validation. Clearing the table leaves completed rows intact.
 
 The validator owns the first row and ordered `tail_all` (ten rows or complete shorter history). Initial
 acquisition, append, correction, replacement and rollover publish them with selected prices. The existing
@@ -1069,7 +1075,13 @@ ownership/numerical replay. Pricing intentions retain their owner gate. Export e
 repairing or skipping changed selected input. Online selection excludes offline IDs.
 
 [`policy.evaluate`](../libs/alpaca_serving_catalogue/policy.py) consumes completed IDs/assignments and exact
-prices without upstream authentication or identity replay. For the complete selected history:
+prices without upstream authentication or identity replay. Within one security's assembly, views selecting
+the same physical rows, positions, sources and dated labels borrow the same bars. Each view retains its own
+prefix coverage. Serving parses each shared new bar once and combines the eligibility failures of all its
+views. A split-adjusted volume exception applies only to the views that permit it. `checked_bars` counts
+logical bar and adjustment pairs. Public history results retain independent bars and ticker lists.
+
+For the complete selected history:
 
 - Require one nonempty unique market-session set across eight views and deterministic source selection.
   Conflicts make an ID ineligible. Unreadable publications leave work pending.
@@ -1206,6 +1218,22 @@ Each component checks coverage against its selected lineage members. On publicat
 retires the replaced groups and carries the surviving group map to the new catalogue generation. Its cost
 is independent of the number of held pricing partitions, receipts and unrelated lineage members.
 
+Within a recovery operation, [serving preparation](../libs/alpaca_serving_catalogue/preparation.py) binds
+each assessment to its store, lineage and pricing references, prior decision generations, policy and rebuild
+scope. An unfinished assessment keeps its input and prefix preparation, localized revision work and assembled
+histories. A completed assessment releases those working rows and carries the decision through metadata
+projection, producer validation and commit. Validation encodes the actual decision, public rows and separate
+metadata projection before the transaction. An applicable retry consumes these exact encodings and the
+completed compact selection. The transaction still publishes its own selector last. Retry reacquires pricing
+locks, checks selector applicability and resumes the unfinished step. A peer commit alone cannot invalidate
+an unchanged decision. A changed input selects owning work. After commit the catalogue owns recovery.
+
+The final pipeline stage indexes incoming source values during installation. Once the entire component
+of current members and prior contributions succeeds, including any required acknowledgement, the stage
+releases its entries from both the incoming and active maps. Earlier owners retain their inputs. Other
+components and failed work keep their own entries. Memory at serving entry still depends on the selected
+partitions awaiting consumption.
+
 Serving SQLite writers wait up to 120 seconds on contention with public snapshots. Timeout/interruption rolls
 back transaction. Pricing/lineage journals retain constructed artifacts. Existing rollback
 journals/synchronization remain in force.
@@ -1218,7 +1246,9 @@ serializes maintenance. Hold selected pricing locks through publication. Failure
 unrelated obligations pending.
 
 A lineage version-header publication may carry an exact producer-issued unchanged decision. Journal old/new
-complete-group receipt generations and unchanged pricing in the v2 serving-work transaction. Atomically retarget
+complete-group receipt generations and unchanged pricing in the v2 serving-work transaction. Only a prior
+decision with changed lineage, applicable policy and export binding, unchanged indexed prices and no pending
+review needs the corresponding proof lookup. Already matching decisions proceed to acknowledgement. Atomically retarget
 matching references while preserving decisions/numerical checkpoints. Missing/mismatched handoff selects
 ordinary maintenance. Explicit work conversion preserves queued obligations without implicit universe
 reconstruction.

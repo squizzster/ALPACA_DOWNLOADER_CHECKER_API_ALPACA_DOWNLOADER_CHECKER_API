@@ -165,10 +165,17 @@ class CertificateMigrationTests(unittest.TestCase):
         recovered = certificate_migration.migrate(self.case.store)
         self.assertTrue(recovered["recovered_publication"])
         self.assertTrue(work.read_handoffs(self.case.store, work.read(self.case.store)))
-        with patch.object(work, "acknowledge", side_effect=RuntimeError("stopped after serving commit")):
+        with (
+            patch.object(work, "acknowledge", side_effect=RuntimeError("stopped after serving commit")),
+            patch.object(work, "read_handoffs", wraps=work.read_handoffs) as proofs,
+        ):
             first = producer.maintain(self.case.store)
+        proofs.assert_called_once_with(self.case.store, work.read(self.case.store))
         self.assertEqual(first["failed"], 1)
-        with patch.object(catalogue, "retarget_decision", side_effect=AssertionError("already committed")):
+        with (
+            patch.object(catalogue, "retarget_decision", side_effect=AssertionError("already committed")),
+            patch.object(work, "read_handoffs", side_effect=AssertionError("proof reread after commit")),
+        ):
             repeated = producer.maintain(self.case.store)
         self.assertTrue(repeated["complete"])
         self.assertEqual(work.read(self.case.store), {})

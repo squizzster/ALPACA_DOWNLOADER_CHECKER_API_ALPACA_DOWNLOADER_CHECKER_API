@@ -46,7 +46,10 @@ def load_published_boundary(
     if documents is not None:
         documents[reference["manifest"]] = document
     parent = PurePosixPath(reference["manifest"]).parent
-    decoded, views = {}, {}
+    # Scope the string table to this one boundary. Different physical views
+    # often repeat timestamps, volumes, counts and prices. Their immutable
+    # tuples can share those strings through lineage and serving.
+    decoded, views, strings = {}, {}, {}
     if raw_rows is not None:
         raw = next(entry for entry in document["adjustments"] if entry["adjustment"] == "raw")
         if raw["storage"] != "empty":
@@ -62,7 +65,8 @@ def load_published_boundary(
                     regular_path(root, str(parent / filename), published=True),
                     purpose="selected_payload",
                     selector_sha256=reference["sha256"],
-                )
+                ),
+                strings=strings,
             )
         views[entry["adjustment"]] = decoded[filename]
     return views

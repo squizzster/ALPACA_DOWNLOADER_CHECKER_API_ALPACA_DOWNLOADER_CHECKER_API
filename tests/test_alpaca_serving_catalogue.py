@@ -399,6 +399,7 @@ class ServingCatalogueTests(NativeCase):
             patch("libs.alpaca_serving_catalogue.storage.policy", return_value=changed),
             patch("libs.alpaca_serving_catalogue.producer.policy", return_value=changed),
             patch("libs.alpaca_serving_catalogue.policy.policy", return_value=changed),
+            patch.object(work, "read_handoffs", side_effect=AssertionError("incompatible serving policy")),
         ):
             with self.assertRaisesRegex(DataLibraryError, "policy changed"):
                 DataLibrary(store=self.store)

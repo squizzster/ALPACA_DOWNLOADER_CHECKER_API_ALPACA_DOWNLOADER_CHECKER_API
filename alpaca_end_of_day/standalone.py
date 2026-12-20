@@ -274,16 +274,18 @@ def _rows(root, source, kind, adjustment, cache, retained=None):
     # Only the selected physical payload is opened. Alias equality and source
     # validation belong to the downloader, not to this consumer.
     boundary = source["boundaries"][kind]
-    rows_key = "selected_rows", str(root), source["symbol"], kind, boundary["sha256"], adjustment
+    binding = source["symbol"], kind, boundary["sha256"]
+    rows_key = "selected_rows", str(root), binding, adjustment
     if rows_key in cache:
         return cache[rows_key]
     from libs.alpaca_lineage_build.recovery_handoffs import recall
 
-    held = recall(
-        Path(root).parent.parent.parent,
-        "pricing_partition",
-        (source["symbol"], kind, boundary["sha256"]),
-    )
+    # The handoff covers the whole partition. Resolve it once for this
+    # locked assembly, including when no producer rows were carried.
+    held_key = "held_partition", str(root), binding
+    if held_key not in cache:
+        cache[held_key] = recall(Path(root).parent.parent.parent, "pricing_partition", binding)
+    held = cache[held_key]
     if held is not None:
         cache[rows_key] = held[adjustment]
         return cache[rows_key]
@@ -402,10 +404,18 @@ def _history(
         public_id,
         tuple((symbol, kind, id(rows), start, end, label) for symbol, kind, rows, start, end, label in selected),
     )
-    if key in cache and prefix is None:
+    if key in cache:
         if coverage_out is not None:
-            coverage_out.update(cache[("coverage_order", key)])
-        # Export consumers borrow read-only views inside the group lifetime.
+            # Only the newly selected sources are shared. Each view extends
+            # its own accepted coverage, even for an identical fresh suffix.
+            if prefix is None:
+                coverage_out.update(cache[("coverage_order", key)])
+            else:
+                coverage_out.update(
+                    extend_coverage(cache[("fresh_sources", key)], prefix["coverage"][adjustment])
+                )
+            return cache[key]
+        # Export and serving borrow read-only bars inside this one assembly.
         if io_cache is not None:
             return cache[key]
         # Public view results remain independently mutable.
@@ -434,7 +444,10 @@ def _history(
         old_coverage = prefix["coverage"][adjustment] if prefix is not None else None
         order = extend_coverage(coverage, old_coverage)
         coverage_out.update(order)
-        cache[("coverage_order", key)] = order
+        if prefix is None:
+            cache[("coverage_order", key)] = order
+        else:
+            cache[("fresh_sources", key)] = coverage
     chosen = ((row, list(label)) for _, (row, _, label) in sorted(observations.items()))
     if retained is not None:
         retained.ledger.record("uncontested_observations", len(observations))

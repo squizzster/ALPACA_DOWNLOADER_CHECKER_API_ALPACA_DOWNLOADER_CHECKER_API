@@ -162,5 +162,10 @@
     "modifications": [
       "Keep applicable completed lineage reports under their original bindings across the dated split-basis change."
     ]
+  },
+  {
+    "modifications": [
+      "Preserve completed reports under their original bindings across the change to serving input lifetimes."
+    ]
   }
 ]

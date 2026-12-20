@@ -24,6 +24,97 @@ from libs.alpaca_pricing_download.storage import load_source
 
 
 class AppendPartitionHandoffTests(unittest.TestCase):
+    def test_append_indexes_only_selected_partitions_on_creation_and_restore(self):
+        from libs.alpaca_lineage_build import recovery_handoffs as held
+        from libs.alpaca_lineage_build.contract import LineageError
+        from libs.alpaca_pipeline.state import export_recovery, restore_recovery
+
+        class NoScan(dict):
+            def __iter__(self):
+                raise AssertionError("scanned the operation inventory")
+
+            items = keys = values = __iter__
+
+            def get(self, binding, default=None):
+                if binding[1][0] != "AAA":
+                    raise AssertionError("visited an unselected peer")
+                return super().get(binding, default)
+
+        store = Path("/synthetic")
+        source = {"symbol": "AAA", "boundaries": {"current_month": {"sha256": "one"}}}
+        key = str(store / "end_of_day/pricing/AAA"), "current_month", "one"
+
+        def check():
+            selected = held._selected.get()
+            token = held._selected.set(selected._replace(values=NoScan(selected.values)))
+            try:
+                result = held.append_partitions(store, ["AAA", "AAA"])
+                self.assertEqual(result.keys(), {key})
+                self.assertIs(result[key][0], original)
+                self.assertEqual(held.append_partitions(store, source=source), result)
+                self.assertFalse(held.append_partitions(store / "other", ["AAA"]))
+                self.assertFalse(held.append_partitions(store, ["ABSENT"]))
+                newer = {"symbol": "AAA", "boundaries": {"current_month": {"sha256": "two"}}}
+                self.assertFalse(held.append_partitions(store, source=newer))
+            finally:
+                held._selected.reset(token)
+
+        with held.operation(store):
+            for i in range(500):
+                held.remember_partition(store, str(i), "current_year", "peer", {}, document={})
+            original = held.remember_partition(store, "AAA", "current_month", "one", {"all": ()}, document={})
+            check()
+            document = export_recovery(store, lambda item: item)
+        with held.operation(store):
+            restore_recovery(store, document, lambda item: item)
+            check()
+            held.remember_partition(store, "AAA", "current_month", "two", {})
+            with self.assertRaisesRegex(LineageError, "lacks its publication document"):
+                held.append_partitions(store, ["AAA"])
+        with held.operation(store):
+            self.assertFalse(held.append_partitions(store, ["AAA"]))
+
+    def test_distinct_physical_views_share_exact_text_only_within_the_decoded_boundary(self):
+        import gzip
+
+        from libs.alpaca_pricing_download.contract import ADJUSTMENTS, VERSION, csv_bytes
+
+        raw = ("2026-10-14T04:00:00Z", "11.0", "12.2", "10.1", "11.00", "9007199254740993.5", "23456", "11.0")
+        adjusted = (raw[0], "5.50", "6.1", "5.05", "5.500", *raw[5:])
+        doc = {
+            "schema_version": VERSION,
+            "symbol": "AAA",
+            "boundary": "alpaca_pricing_current_month",
+            "adjustments": [
+                {"adjustment": view, "storage": "file", "file": "raw.gz" if view == "raw" else "adjusted.gz"}
+                for view in ADJUSTMENTS
+            ],
+        }
+        source = {
+            "symbol": "AAA",
+            "boundaries": {"current_month": {"manifest": "month/manifest.json", "sha256": "token"}},
+        }
+        bodies = {
+            "raw.gz": gzip.compress(csv_bytes((raw,))),
+            "adjusted.gz": gzip.compress(csv_bytes((adjusted,))),
+        }
+
+        def once(path, **kwargs):
+            return bodies.pop(path.name)
+
+        with patch.object(handoff, "read_artifact", new=once):
+            views = handoff.load_published_boundary(
+                Path("/synthetic"), source, "current_month", selected=True, accepted_document=doc
+            )
+        self.assertFalse(bodies)
+        self.assertEqual(views["raw"], (raw,))
+        self.assertEqual(views["all"], (adjusted,))
+        self.assertIs(views["all"], views["split"])
+        self.assertIsNot(views["raw"], views["all"])
+        for field in (0, 5, 6):
+            self.assertIs(views["raw"][0][field], views["all"][0][field])
+        self.assertIs(views["raw"][0][1], views["raw"][0][7])
+
     def test_correction_dependency_consumes_daily_comparison_and_decoded_peer(self):
         with fixture() as case:
             case.store = seed_group(case)

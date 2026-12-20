@@ -281,7 +281,11 @@ class RecapitalizationPipelineTests(TestCase):
         self.assertTrue(served["complete"], served)
         self.assertEqual(0, served["full_history_evaluations"])
         self.assertEqual(1, served["reused_history_prefixes"])
-        self.assertEqual(self.prior["unresolved_rows"], len(checked))
+        self.assertEqual(self.prior["unresolved_rows"], served["checked_bars"])
+        self.assertEqual(len({day for day, _ in checked}), len(checked))
+        for _, adjustments in checked:
+            self.assertCountEqual(adjustments, policy.ADJUSTMENTS)
+        self.assertEqual(sum(len(views) for _, views in checked), self.prior["unresolved_rows"])
         self.assertEqual(1, DataLibrary(store=self.store).online_count())
         with patch.object(policy, "_bar_reasons", side_effect=AssertionError("completed extension repeated")):
             self.assertTrue(maintain(self.store)["complete"])

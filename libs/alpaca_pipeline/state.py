@@ -188,7 +188,7 @@ def restore_recovery(store, document, decode):
     values = decode(document["values"])
     if not isinstance(values, dict):
         raise LineageError("invalid recovery handoff values")
-    recovery_handoffs.restore_values(selected[1], values)
+    recovery_handoffs.restore_values(selected, values)
 
 
 def export_serving_context(context, encode):

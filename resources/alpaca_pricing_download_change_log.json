@@ -429,5 +429,11 @@
     "modifications": [
       "Construct a single witnessed split basis across selected price sources from raw precision and provider terms. Resolve the next-session adjustment horizon for repeated splits from the retained post-event witness."
     ]
+  },
+  {
+    "modifications": [
+      "Share identical field strings across physical views while decoding one selected pricing partition. Keep exact row text, file aliases and publication generations.",
+      "Bound the temporary table of exact response strings during new bar normalization. Retain each response's independent symbol, adjustment, mapping, order and date checks."
+    ]
   }
 ]

@@ -232,6 +232,9 @@ def execute_bar_plan(plan, get_page, *, metrics=None, on_failure=None, on_comple
     metrics.setdefault("oversize_splits", 0)
     output = {}
     failed_steps = set()
+    # Only immutable field text is shared. Each paginated response still
+    # establishes its own exact rows, ordering, bounds and delivery scope.
+    strings = {}
 
     def execute(step_index, action):
         parameters = dict(action["request"]["params"])
@@ -269,7 +272,7 @@ def execute_bar_plan(plan, get_page, *, metrics=None, on_failure=None, on_comple
                     start,
                     end,
                     params["asof"],
-                    transform(rows, start, end),
+                    transform(rows, start, end, strings=strings),
                     singleton="," not in params["symbols"],
                 )
                 for symbol, rows in bars.items()

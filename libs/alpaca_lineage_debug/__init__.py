@@ -1,6 +1,6 @@
 """Read-only lineage research and visibility; production publication is separate."""
 
-VERSION = 32
+VERSION = 33
 SCHEMA_VERSION = 1
 
 
@@ -23,6 +23,11 @@ def accept_report(value, operation, *, allow_previous=False):
     binding = implementation_binding()
     bindings = [binding]
     current = tuple(binding[name] for name in ("debug", "policy_lab", "correlation_runtime", "lineage_runtime"))
+    if (allow_previous or operation == "coverage") and current == (33, 30, 118, 150):
+        # Serving input lifetimes do not change completed lineage assessments.
+        binding = {**binding, "debug": 32, "lineage_runtime": 149}
+        bindings.append(binding)
+        current = (32, 30, 118, 149)
     if (allow_previous or operation == "coverage") and current == (32, 30, 118, 149):
         # The selected price basis leaves completed ownership decisions intact.
         binding = {**binding, "debug": 31, "lineage_runtime": 148}
